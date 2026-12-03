@@ -147,7 +147,7 @@ def test_standalone_flow_finds_every_planted_defect_without_jira(client, no_jira
     assert by_title["Key is unique in the target"]["status"] == "FAIL"  # C011 twice
     assert by_title["CREDIT_LIMIT equals customers_source.CREDIT_LIMIT for every matched record"]["metrics"]["mismatches"] == 2
     assert by_title["FIRST_NAME equals customers_source.FIRST_NAME for every matched record"]["status"] == "FAIL"  # 'Anita '
-    assert by_title["No source column is missing from the target"]["status"] == "PASS"
+    assert by_title["Every configured target column is present in the target file"]["status"] == "PASS"
     assert any(r["status"] == "SKIPPED" and "Not applicable" in r["message"] for r in ex["results"])  # not evaluable, nothing invented
     assert not no_jira
 
@@ -215,8 +215,9 @@ def test_missing_additional_columns_and_type_mismatch(client):
     ex = _run(client, rid)
     tcs = {t["id"]: t for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]}
     res = {tcs[r["test_case_id"]]["title"]: r for r in ex["results"]}
-    assert res["No source column is missing from the target"]["status"] == "FAIL"  # LAST_NAME, EMAIL, ... not in the target
-    extra = res["Target has no additional columns without a source"]
+    # LAST_NAME, EMAIL, ... exist only in the source: not mapping them is allowed
+    assert res["Every configured target column is present in the target file"]["status"] == "PASS"
+    extra = res["Every target column has a source column or a rule"]
     assert extra["status"] == "FAIL" and "EXTRA" in extra["message"]
     assert res["Paired columns have compatible data types"]["status"] == "FAIL"  # CREDIT_LIMIT is text in the target
     assert res["Every CREDIT_LIMIT value is a valid decimal"]["status"] == "FAIL"  # 'lots'
@@ -355,3 +356,98 @@ def test_jira_failures_are_reported_per_kind(client, monkeypatch, code, status):
 def test_invalid_jira_ticket_id_is_rejected(client):
     for key in ("not a key", "DROP TABLE", "A-"):
         assert client.post("/api/runs", json={"jira_key": key}).status_code == 400
+
+
+# ------------------------------------------------------------------ column rules: SQL, visual builder, Python
+def _derived_target():
+    src = {r.split(",")[0]: r.split(",") for r in (SA / "customers_source.csv").read_text().splitlines()[1:]}
+    rows = ["CUST_ID,FULL_NAME,SEGMENT_CODE,CREDIT_K"]
+    for cid, f in src.items():
+        if cid == "C004":
+            continue  # missing record
+        full = f"{f[1]} {f[2]}".upper() if cid != "C002" else "RAVI K."  # one wrong value for the SQL rule
+        code = {"RETAIL": "R", "CORPORATE": "C", "SME": "S"}.get(f[4], "?")
+        k = "" if not f[5] else str(round(float(f[5]) / 1000, 1))
+        rows.append(f"{cid},{full},{code},{k}")
+    return ("\n".join(rows) + "\n").encode()
+
+
+RULES = [
+    {"target": "FULL_NAME", "method": "SQL", "expression": "UPPER(FIRST_NAME || ' ' || LAST_NAME)", "compare": "TEXT"},
+    {
+        "target": "SEGMENT_CODE",
+        "method": "VISUAL",
+        "compare": "TEXT",
+        "visual": {"source": "customers_source.SEGMENT", "steps": [{"op": "MAP_VALUES", "args": ["RETAIL=R, CORPORATE=C, SME=S", "?"]}]},
+    },
+    {
+        "target": "CREDIT_K",
+        "method": "PYTHON",
+        "source": "customers_source.CREDIT_LIMIT",
+        "compare": "NUMBER",
+        "python": "None if value is None else round(value / 1000, 1)",
+    },
+]
+
+
+def test_column_rules_in_sql_visual_and_python(client, no_jira):
+    rid = _standalone_run(client, "derived.csv", _derived_target())
+    cfg, _ = _suggested(client, rid)
+    cfg["columns"] = RULES
+    for col in RULES:  # try each rule before saving: expected next to target value
+        r = client.post(f"/api/runs/{rid}/standalone/preview-column", json={"config": cfg, "column": col})
+        assert r.status_code == 200, r.text
+        rows = r.json()["rows"]
+        assert rows and all("expected" in x and "target" in x for x in rows)
+    prev = client.post(f"/api/runs/{rid}/standalone/preview-column", json={"config": cfg, "column": RULES[1]}).json()
+    assert prev["rule"]["expression"].startswith("CASE") and {x["expected"] for x in prev["rows"]} <= {"R", "C", "S", "?"}
+    saved = _save(client, rid, cfg)
+    stored = {c["target"]: c for c in saved["config"]["columns"]}
+    assert stored["FULL_NAME"]["uses"] == ["customers_source.FIRST_NAME", "customers_source.LAST_NAME"] or set(
+        stored["FULL_NAME"]["uses"]
+    ) == {"customers_source.FIRST_NAME", "customers_source.LAST_NAME"}
+    assert stored["SEGMENT_CODE"]["method"] == "VISUAL" and "CASE" in stored["SEGMENT_CODE"]["expression"]
+    schema = client.post(f"/api/runs/{rid}/standalone/schema").json()
+    assert schema["summary"]["COMPUTED"] == 3
+
+    ex = _run(client, rid)
+    tcs = {t["id"]: t for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]}
+    res = {tcs[r["test_case_id"]]["title"]: r for r in ex["results"]}
+    title = next(t for t in res if t.startswith("FULL_NAME equals"))
+    assert res[title]["status"] == "FAIL" and res[title]["metrics"]["mismatches"] == 1  # C002 'RAVI K.'
+    assert res[next(t for t in res if t.startswith("SEGMENT_CODE equals"))]["status"] == "PASS"
+    assert res[next(t for t in res if t.startswith("CREDIT_K equals the Python rule"))]["status"] == "PASS"
+    assert res["Target has exactly the configured columns"]["status"] == "PASS"  # unused source columns do not count
+    assert res["No source record is missing from the target"]["status"] == "FAIL"  # C004
+    report = client.get(f"/api/reports/{client.get(f'/api/runs/{rid}/reports').json()[0]['id']}/download/html").text
+    assert "python rule on customers_source.CREDIT_LIMIT" in report and "visual rule" in report and not no_jira
+
+
+@pytest.mark.parametrize(
+    ("rule", "message"),
+    [
+        ({"method": "SQL", "expression": "SUM(CREDIT_LIMIT)"}, "Aggregates"),
+        ({"method": "SQL", "expression": "NOPE || 'x'"}, "not found"),
+        ({"method": "VISUAL", "visual": {"source": "customers_source.SEGMENT", "steps": [{"op": "DIVIDE", "args": [0]}]}}, "divide by 0"),
+        ({"method": "PYTHON", "source": "customers_source.EMAIL", "python": "open('/etc/passwd').read()"}, "not allowed"),
+        ({"method": "MAGIC"}, "rule type must be one of"),
+    ],
+)
+def test_bad_column_rules_are_refused_on_save_and_preview(client, rule, message):
+    rid = _standalone_run(client, "derived.csv", _derived_target())
+    cfg, _ = _suggested(client, rid)
+    cfg["columns"] = [{"target": "FULL_NAME", "compare": "AUTO", **rule}]
+    r = client.put(f"/api/runs/{rid}/standalone/config", json=cfg)
+    assert r.status_code == 400 and message in r.json()["detail"], r.json()["detail"]
+    r = client.post(f"/api/runs/{rid}/standalone/preview-column", json={"config": cfg, "column": cfg["columns"][0]})
+    assert r.status_code == 400 and message in r.json()["detail"]
+
+
+def test_a_python_rule_that_fails_at_run_time_stops_the_execution_with_a_clear_message(client):
+    rid = _standalone_run(client, "derived.csv", _derived_target())
+    cfg, _ = _suggested(client, rid)
+    cfg["columns"] = [{"target": "CREDIT_K", "method": "PYTHON", "source": "customers_source.CREDIT_LIMIT", "python": "value / 1000"}]
+    _save(client, rid, cfg)  # valid code; C003 has no credit limit, so value is None at run time
+    ex = wait_exec(client, client.post(f"/api/runs/{rid}/run-validation", json={}).json()[0]["id"])
+    assert ex["status"] == "FAILED" and "Python rule for CREDIT_K failed on record 3" in ex["error"]
+    assert all(r["status"] == "NOT_EXECUTED" for r in ex["results"])  # never reported as FAIL

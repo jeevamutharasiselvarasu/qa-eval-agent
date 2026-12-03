@@ -96,9 +96,16 @@ def test_schema_aspects_find_missing_additional_renamed_reordered_and_retyped_co
     assert schema(ctx, bad, "order").status == "FAIL"
     types = schema(ctx, bad, "types")
     assert types.status == "FAIL" and types.evidence_rows[0]["column"] == "AMT"
-    missing = schema(ctx, [{"CUST_ID": "C1", "NAME": "A"}], "missing")
+    missing = schema(ctx, [{"CUST_ID": "C1", "NAME": "A"}], "missing")  # the configured AMT column is not in the target
     assert missing.status == "FAIL" and missing.metrics["missing"] == 1
     assert schema(ctx, bad, "types", expected_types={"AMT": "TEXT"}).status == "PASS"  # the configured type wins
+
+
+def test_unused_source_columns_are_allowed(ctx):
+    pairs = [{"target": "CUST_ID", "source": "c.CUSTOMER_ID"}]
+    spec = {"type": "SCHEMA_CHECK", "pairs": pairs, "sources": ["c"]}
+    for aspect in ("missing", "count", "extra"):
+        assert run_check(ctx([{"CUST_ID": "C1"}], sources={"c": SRC}), {**spec, "aspect": aspect}).status == "PASS", aspect
 
 
 # ------------------------------------------------------------------ comparisons, statistics, rules
@@ -245,6 +252,6 @@ def test_every_check_gets_a_measurable_acceptance_criterion(spec, text):
 
 def test_steps_name_the_mode():
     v = {"type": "COLUMN_MATCH", "column": "A", "keys": ["K"], "scope": {"desc": "a null X", "sql": "", "restrict": {}}}
-    assert "renamed to their target names" in testcase_text.steps(v, "STANDALONE")[0]
+    assert "column rules (SQL, Python or visual)" in testcase_text.steps(v, "STANDALONE")[0]
     assert "approved SQL" in testcase_text.steps(v, "JIRA")[0]
     assert any("a null X" in s for s in testcase_text.steps(v, "JIRA"))

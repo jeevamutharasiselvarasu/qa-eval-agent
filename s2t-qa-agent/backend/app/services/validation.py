@@ -806,57 +806,50 @@ def check_schema_aspect(ctx: ValidationContext, spec: dict) -> CheckOutcome:
                 seen.add(ref.split(".", 1)[1].upper())
                 merged.append(ref)
         scols = merged
-    paired_src = {p["source"].upper() for p in pairs}
-    if spec.get("combine") == "UNION":
-        paired_src = {p["source"].split(".", 1)[1].upper() for p in pairs}
     paired_tgt = {p["target"].upper() for p in pairs}
     t_used = [c for c in tcols if c.upper() not in ign_t]
 
     def out(ok, exp, act, msg_ok, msg_bad, rows, cols, metrics):
         return CheckOutcome("PASS" if ok else "FAIL", exp, act, msg_ok if ok else msg_bad, metrics, cols, rows)
 
-    if aspect == "missing":
-        key = (lambda r: r.split(".", 1)[1].upper()) if spec.get("combine") == "UNION" else (lambda r: r.upper())
-        unpaired = [r for r in scols if key(r) not in paired_src]
+    if aspect == "missing":  # unpaired SOURCE columns are fine; every configured TARGET column must be in the file
         absent = [p for p in pairs if p["target"].upper() not in tupper]
-        rows = [{"issue": "SOURCE_COLUMN_WITHOUT_TARGET", "column": r} for r in unpaired] + [
-            {"issue": "CONFIGURED_TARGET_COLUMN_ABSENT", "column": p["target"], "source": p["source"]} for p in absent
-        ]
-        n = len(rows)
+        rows = [{"issue": "CONFIGURED_TARGET_COLUMN_ABSENT", "column": p["target"], "source": p["source"]} for p in absent]
         return out(
-            n == 0,
-            "every source column has a target column",
-            f"{n} missing",
-            "Every source column has a counterpart in the target file",
-            f"{n} source column(s) have no column in the target file: "
-            + ", ".join([r for r in unpaired] + [p["target"] for p in absent])[:400],
+            not absent,
+            "every configured target column present",
+            f"{len(absent)} missing",
+            f"All {len(pairs)} configured target columns are present in the target file",
+            f"{len(absent)} configured target column(s) are not in the target file: " + ", ".join(p["target"] for p in absent)[:400],
             rows,
             ["issue", "column", "source"],
-            {"missing": n},
+            {"missing": len(absent)},
         )
-    if aspect == "extra":
+    if aspect == "extra":  # every target column needs a source column or a rule (or is explicitly ignored)
         extra = [c for c in t_used if c.upper() not in paired_tgt]
         return out(
             not extra,
-            "no unexpected target columns",
-            f"{len(extra)} additional",
-            "Every target column has a counterpart in the source files",
-            f"{len(extra)} target column(s) have no source column: {', '.join(extra)[:400]}",
+            "every target column configured",
+            f"{len(extra)} without source",
+            "Every target column has a source column or a rule",
+            f"{len(extra)} target column(s) have no source column or rule: {', '.join(extra)[:400]}",
             [{"issue": "TARGET_COLUMN_WITHOUT_SOURCE", "column": c} for c in extra],
             ["issue", "column"],
             {"additional": len(extra)},
         )
-    if aspect == "count":
-        ns, nt = len(scols), len(t_used)
+    if aspect == "count":  # source columns that are not used do not count
+        ns, nt = len(pairs), len(t_used)
+        computed = sum(1 for p in pairs if (p.get("method") or "DIRECT") != "DIRECT")
+        basis = f" ({computed} computed by a rule)" if computed else ""
         return out(
             ns == nt,
             f"{ns} columns",
             f"{nt} columns",
-            f"Source and target both have {nt} columns (ignored columns excluded)",
-            f"Source has {ns} column(s), target has {nt} (ignored columns excluded)",
+            f"The target has the {nt} configured columns{basis}",
+            f"The configuration has {ns} column(s){basis}, the target file has {nt} (ignored columns excluded)",
             [],
             [],
-            {"source_columns": ns, "target_columns": nt},
+            {"configured_columns": ns, "target_columns": nt},
         )
     if aspect == "names":
         rows = []
@@ -881,7 +874,7 @@ def check_schema_aspect(ctx: ValidationContext, spec: dict) -> CheckOutcome:
         if spec.get("combine") == "UNION":
             src_pos = {r.split(".", 1)[1].upper(): i for i, r in enumerate(scols)}
         keyf = (lambda p: p["source"].split(".", 1)[1].upper()) if spec.get("combine") == "UNION" else (lambda p: p["source"].upper())
-        present = [p for p in pairs if p["target"].upper() in tupper and keyf(p) in src_pos]
+        present = [p for p in pairs if p["target"].upper() in tupper and keyf(p) in src_pos and (p.get("method") or "DIRECT") == "DIRECT"]
         want = [tupper[p["target"].upper()] for p in sorted(present, key=lambda p: src_pos[keyf(p)])]
         have = [c for c in tcols if c.upper() in {w.upper() for w in want}]
         rows = [{"position": i + 1, "expected": w, "actual": h} for i, (w, h) in enumerate(zip(want, have, strict=False)) if w != h]
@@ -901,8 +894,8 @@ def check_schema_aspect(ctx: ValidationContext, spec: dict) -> CheckOutcome:
         rows = []
         for p in pairs:
             tc = tupper.get(p["target"].upper())
-            if not tc:
-                continue
+            if not tc or (p.get("method") or "DIRECT") != "DIRECT" and p["target"].upper() not in etypes:
+                continue  # a computed column is compared by its value; only a configured type applies to it
             alias, col = p["source"].split(".", 1)
             sc = ctx.col("src_" + alias, col)
             if not sc:

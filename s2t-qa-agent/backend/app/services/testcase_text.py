@@ -109,9 +109,9 @@ def _acceptance(v: dict) -> str:
         }.get(v.get("aspect"), f"{f} passes the file check.")
     if t == "SCHEMA_CHECK":
         return {
-            "missing": "0 source columns (not marked as ignored) are without a column in the target file.",
-            "extra": "0 target columns (not marked as ignored) are without a source column.",
-            "count": "The number of target columns equals the number of source columns (ignored columns excluded).",
+            "missing": "0 configured target columns are absent from the target file (unused source columns are allowed).",
+            "extra": "0 target columns (not marked as ignored) are without a source column or a rule.",
+            "count": "The number of target columns equals the number of configured columns (ignored columns excluded).",
             "names": "0 configured target column names are absent or written differently in the target file.",
             "order": "0 target columns are in a different position than their source columns.",
             "types": "0 column pairs have a target data type different from the source (or configured) type.",
@@ -144,7 +144,10 @@ def steps(v: dict, mode: str) -> list[str]:
             "Store the result and the differences found",
         ]
     if mode == "STANDALONE":
-        out.append("Build the expected data from the uploaded source files: the configured source columns, renamed to their target names")
+        out.append(
+            "Build the expected data from the uploaded source files: the configured source columns and column rules "
+            "(SQL, Python or visual), named as the target columns"
+        )
     else:
         out.append("Run the approved SQL on the uploaded source files to build the expected target")
     if v.get("scope"):

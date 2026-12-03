@@ -18,9 +18,18 @@ class KeyPair(BaseModel):
     source: str = Field(max_length=200)
 
 
+class VisualRule(BaseModel):
+    source: str = Field(default="", max_length=400)
+    steps: list[dict[str, Any]] = Field(default_factory=list, max_length=30)
+
+
 class ColumnPair(BaseModel):
     target: str = Field(max_length=200)
-    source: str = Field(max_length=400)
+    method: str = "DIRECT"  # DIRECT | SQL | VISUAL | PYTHON
+    source: str = Field(default="", max_length=400)  # DIRECT: the column; PYTHON: the input passed as `value`
+    expression: str = Field(default="", max_length=4000)  # SQL
+    python: str = Field(default="", max_length=8000)  # PYTHON
+    visual: VisualRule | None = None  # VISUAL
     compare: str = "AUTO"
     tolerance: float = Field(default=0.0, ge=0)
     trim: bool = False
@@ -84,6 +93,25 @@ def config_put(run_id: str, body: ConfigBody, db: DB, p: Analyst):
     """Save the configuration and build the test pack from it (no approval is needed for standalone runs)."""
     run = standalone_run(db, run_id, p, "Validation configuration")
     return _call(standalone.save, db, run, body.model_dump(), p.user)
+
+
+class PreviewBody(BaseModel):
+    config: ConfigBody
+    column: ColumnPair
+
+
+@router.post("/runs/{run_id}/standalone/preview-column")
+def preview_column(run_id: str, body: PreviewBody, db: DB, p: Analyst):
+    """Try one column rule on the first records (expected value next to the target value) without saving anything."""
+    run = standalone_run(db, run_id, p, "Column rule preview")
+    return _call(standalone.preview_column, db, run, body.config.model_dump(), body.column.model_dump())
+
+
+@router.get("/standalone/visual-steps")
+def visual_steps(p: Viewer):
+    from ...services.column_rules import CAST_TYPES, VISUAL_OPS
+
+    return {"steps": [{"op": k, "label": v[0], "args": v[1]} for k, v in VISUAL_OPS.items()], "types": list(CAST_TYPES)}
 
 
 @router.post("/runs/{run_id}/standalone/schema")

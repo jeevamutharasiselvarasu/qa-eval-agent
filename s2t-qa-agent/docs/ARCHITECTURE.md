@@ -192,8 +192,18 @@ Both:             test cases → execution manager → validation engine → res
   files; conditions are parsed with sqlglot and checked by the same SQL safety validator as the studio.
   `suggest()` proposes pairs by name and by data values (and a key that is unique in the source); it is only a
   proposal until saved.
-* **Expected data without transformation.** At execution, `standalone.build_expected` selects the paired source
+* **Column rules** (`services/column_rules.py`): each pair is `DIRECT`, `SQL` (row-level expression; columns
+  qualified, aggregates/windows/queries refused, checked by the studio's SQL safety validator), `VISUAL` (a source
+  column and steps compiled to SQL by the visual compiler's expression builder) or `PYTHON` (expression or function
+  body over `value` and `row`, wrapped into a `transform(sources)` program and run in the same sandboxed worker; AST
+  policy checked when saved). `POST /api/runs/{id}/standalone/preview-column` runs one rule on the first records next
+  to the target values; `GET /api/standalone/visual-steps` lists the visual steps. A Python rule that fails at run
+  time stops the execution with the record number (results are NOT_EXECUTED, never FAIL).
+* **Schema checks are target-centred**: every target column must be present and have a source column or a rule (or
+  be ignored); unmapped source columns are allowed and are not listed in the schema analysis.
+* **Expected data without generated logic.** At execution, `standalone.build_expected` selects the paired source
   columns and renames them to their target names (optional user filter, stacked files, or a one-to-one key lookup).
+  Columns with a rule get the rule's value (SQL/visual in DuckDB, Python in the sandbox afterwards).
   It is stored as the execution's expected dataset, so the same engine, comparison and report code apply.
 * **New engine checks** (shared): `FILE_CHECK` (readable, not empty, header, delimiter; from `qa_datasets.parse_info`
   recorded at upload), `SCHEMA_CHECK` (count, missing, additional, names, order, data types through column pairs),

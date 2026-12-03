@@ -80,6 +80,28 @@ describe('Configure (standalone)', () => {
     expect((await screen.findAllByText(/'NOPE' not found/)).length).toBeGreaterThan(0)
   })
 
+  it('choosing SQL / Python / Visual for a column opens the rule editor and the rule is saved with the configuration', async () => {
+    api.get.mockImplementation(async (path) => {
+      if (path.endsWith('/standalone/config')) return { saved: false, config: CONFIG, notes: [], status: { config_problems: [] } }
+      if (path.endsWith('/datasets')) return DATASETS
+      if (path.endsWith('/visual-steps')) return { steps: [{ op: 'TRIM', label: 'Trim spaces', args: [] }], types: [] }
+      return null
+    })
+    api.post.mockResolvedValue(SCHEMA)
+    api.put.mockResolvedValue({ built: true })
+    renderRunPage(<Configure />, { run: baseRun({ mode: 'STANDALONE', jira_key: '', standalone: { configured: false } }), path: 'configure' })
+    fireEvent.change(await screen.findByLabelText('Rule type for NAME'), { target: { value: 'SQL' } })
+    expect(await screen.findByText('How is NAME computed?')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('SQL for NAME'), { target: { value: 'UPPER(customers.NAME)' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Use this rule' }))
+    expect(screen.getByText('UPPER(customers.NAME)')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Rule type for AMT'), { target: { value: 'DIRECT' } })
+    await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'Save configuration' })[0]))
+    const cols = api.put.mock.calls[0][1].columns
+    expect(cols.find(c => c.target === 'NAME')).toEqual(expect.objectContaining({ method: 'SQL', expression: 'UPPER(customers.NAME)', compare: 'TEXT' }))
+    expect(cols.find(c => c.target === 'AMT')).toEqual(expect.objectContaining({ method: 'DIRECT', source: 'customers.AMT' }))
+  })
+
   it('converts rule values for the API', () => {
     expect(ruleValue('RANGE', ',10')).toEqual([null, 10])
     expect(ruleValue('ALLOWED_VALUES', 'A, B,,C')).toEqual(['A', 'B', 'C'])

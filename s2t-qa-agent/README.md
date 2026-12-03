@@ -166,8 +166,15 @@ C105 name not trimmed or upper-cased, C108 missing, and C999 extra.
    as the target. The **⚙** button next to a file (and *File options* under the target) sets the delimiter, whether
    the first row is a header, and column names; by default they are detected. Click **Create standalone run**.
 3. **Step 1 · Configure.** The app suggests a configuration from column names and data values (here it pairs
-   `CUST_ID ↔ CUSTOMER_ID` and `JOINED_ON ↔ JOIN_DATE`, whose names differ). The schema analysis shows source and
-   target columns side by side. Review the key, the column pairs (compare as number, text or date; tolerance; trim;
+   `CUST_ID ↔ CUSTOMER_ID` and `JOINED_ON ↔ JOIN_DATE`, whose names differ). The schema analysis lists **every
+   target column** with the source column or rule it is compared with. Each target column needs a source column or
+   a rule (or is ticked *Ignore*); source columns you do not map are simply not used.
+   For each column, the **Rule** can be *Direct* (the source column as it is), *SQL* (an expression such as
+   `UPPER(FIRST_NAME || ' ' || LAST_NAME)`), *Python* (e.g. `None if value is None else round(value / 1000, 1)`,
+   with `row` for any other source column; runs in the Python sandbox) or *Visual* (a source column plus steps such
+   as trim, upper-case, round, replace, map values, convert type, date format, join another column). **Preview**
+   shows the value the rule gives next to the target value for the first records. Rules are written by you; the app
+   does not generate them. Review the key, the column pairs (compare as number, text or date; tolerance; trim;
    ignore case), expected data types, not-null columns, the optional checks and your own rules (pattern, range,
    allowed values, maximum length, date format, not blank, unique, or a row condition). Tick *Ignore* for
    `LOAD_TS`, which has no source column. Nothing is used until you click **Save configuration**, which also builds
@@ -292,7 +299,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 336 passed
+.\.venv\Scripts\python -m pytest -q                      :: everything: 377 passed
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -304,7 +311,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 48 passed
+npm test              :: 53 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

@@ -116,6 +116,13 @@ def config_rows(cfg: dict | None) -> list[dict]:
         {"setting": "Key", "value": ", ".join(f"{k['target']} ↔ {k['source']}" for k in cfg.get("keys") or []) or "none"},
     ]
     for p in cfg.get("columns") or []:
+        m = p.get("method") or "DIRECT"
+        if m != "DIRECT":
+            rule = p.get("python") if m == "PYTHON" else p.get("expression")
+            rows.append(
+                {"setting": f"Column {p['target']}", "value": f"{m.lower()} rule on {', '.join(p.get('uses') or [p['source']])}: {rule}"}
+            )
+            continue
         opts = [p.get("compare", "AUTO").lower()]
         if p.get("tolerance"):
             opts.append(f"±{p['tolerance']}")

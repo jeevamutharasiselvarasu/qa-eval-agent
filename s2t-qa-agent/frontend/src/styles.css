@@ -251,3 +251,8 @@ button.chip.click:hover { border-color: var(--border-strong); background: var(--
 .kv dd { margin: 0; }
 .linklike { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .linklike:hover { color: var(--accent); text-decoration: underline; }
+.rule-step { padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.rule-step input, .rule-step select { padding: 4px 6px; font-size: 12.5px; }
+.chip-btn { display: inline-block; margin: 2px 4px 2px 0; padding: 1px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); font-size: 11.5px; cursor: pointer; color: inherit; }
+.chip-btn:hover { border-color: var(--accent); color: var(--accent-ink); }
+.modal textarea.mono { font-size: 12.5px; }

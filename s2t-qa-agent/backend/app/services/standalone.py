@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from ..core.common import audit, run_dir, set_state, sha256_obj
 from ..models import Dataset, DatasetProfile, QARun, TestCase
-from . import testcase_text
+from . import column_rules, testcase_text
 from .validation import TYPES, _family
 
 COMPARE = ("AUTO", "NUMBER", "TEXT", "DATE")
@@ -297,18 +297,41 @@ def normalize(db: Session, run: QARun, cfg: dict) -> dict:
 
     ref_ok = set(srcs)
     columns, seen = [], {k["target"].upper() for k in keys}
+    cols_by_alias = {a: scols[a] for a in srcs}
+    union_base = base if combine == "UNION" else None
     for p in cfg.get("columns") or []:
         t = tcol(p.get("target"), "Column pair")
-        ref = str(p.get("source") or "")
-        if "." not in ref:
-            errs.append(f"Column pair for {p.get('target')}: choose a source column as source.COLUMN")
+        method = str(p.get("method") or "DIRECT").upper()
+        if method not in column_rules.METHODS:
+            errs.append(f"{p.get('target')}: the rule type must be one of {', '.join(column_rules.METHODS)}")
             continue
-        alias, col = ref.split(".", 1)
-        if alias not in ref_ok:
-            errs.append(f"Column pair for {p.get('target')}: source '{alias}' is not one of the compared sources")
+        rule: dict = {"method": method}
+        try:
+            if method == "DIRECT":
+                ref = str(p.get("source") or "")
+                if "." not in ref:
+                    errs.append(f"Column pair for {p.get('target')}: choose a source column as source.COLUMN")
+                    continue
+                if ref.split(".", 1)[0] not in ref_ok:
+                    errs.append(f"Column pair for {p.get('target')}: source '{ref.split('.', 1)[0]}' is not one of the compared sources")
+                    continue
+                a, c = column_rules.resolve(ref, cols_by_alias)
+                inputs = [f"{a}.{c}"]
+            elif method == "SQL":
+                rule["expression"], inputs = column_rules.check_sql(p.get("expression") or "", cols_by_alias, union_base)
+            elif method == "VISUAL":
+                vis = p.get("visual") or {}
+                rule["expression"], inputs = column_rules.compile_visual(vis, cols_by_alias, union_base)
+                rule["visual"] = {"source": inputs[0], "steps": list(vis.get("steps") or [])}
+            else:  # PYTHON: the input column is passed as `value`; `row` holds every column of the compared sources
+                a, c = column_rules.resolve(p.get("source") or "", cols_by_alias)
+                inputs = [f"{a}.{c}"]
+                column_rules.check_python(p.get("python") or "", inputs[0])
+                rule["python"] = str(p.get("python") or "").strip("\n")
+        except column_rules.RuleError as e:
+            errs.append(f"Rule for {p.get('target')}: {e}")
             continue
-        s = scol(alias, col, f"Column pair for {p.get('target')}")
-        if not t or not s:
+        if not t:
             continue
         if t.upper() in seen:
             errs.append(f"Target column {t} is paired more than once (or is also a key column)")
@@ -328,7 +351,9 @@ def normalize(db: Session, run: QARun, cfg: dict) -> dict:
         columns.append(
             {
                 "target": t,
-                "source": f"{alias}.{s}",
+                "source": inputs[0],
+                "uses": inputs,
+                **rule,
                 "compare": cmp_,
                 "tolerance": tol,
                 "trim": bool(p.get("trim")),
@@ -478,7 +503,26 @@ def schema_analysis(db: Session, run: QARun, cfg: dict | None = None) -> dict:
         return {"target": None, "sources": [], "rows": [], "summary": {}}
     cfg = cfg or run.comparison or {}
     tcols = _cols(target)
-    pairs = {p["target"].upper(): p for p in (cfg.get("columns") or []) if "." in str(p.get("source") or "") and p.get("target")}
+    srcs = [a for a in cfg.get("sources") or [] if a in sources]
+    cols_by_alias = {a: _cols(sources[a]) for a in srcs}
+    union_base = srcs[0] if cfg.get("combine") == "UNION" and srcs else None
+
+    def uses(p: dict) -> list[str]:  # the source columns a (possibly half-edited) rule reads
+        m = str(p.get("method") or "DIRECT").upper()
+        try:
+            if m == "SQL":
+                return column_rules.check_sql(p.get("expression") or "", cols_by_alias, union_base)[1]
+            if m == "VISUAL":
+                return column_rules.compile_visual(p.get("visual") or {}, cols_by_alias, union_base)[1]
+        except column_rules.RuleError:
+            return []
+        return [p["source"]] if "." in str(p.get("source") or "") else []
+
+    pairs = {}
+    for p in cfg.get("columns") or []:
+        u = p.get("uses") if p.get("uses") and (p.get("method") or "DIRECT") != "DIRECT" else uses(p)
+        if p.get("target") and u:
+            pairs[p["target"].upper()] = {**p, "source": u[0], "uses": u}
     pairs.update(
         {
             k["target"].upper(): {"target": k["target"], "source": f"{(cfg.get('sources') or [''])[0]}.{k['source']}", "key": True}
@@ -487,7 +531,6 @@ def schema_analysis(db: Session, run: QARun, cfg: dict | None = None) -> dict:
         }
     )
     ign_t = {c.upper() for c in cfg.get("ignore_target") or []}
-    ign_s = {c.upper() for c in cfg.get("ignore_source") or []}
     rows, used = [], set()
     for i, (tc, tt) in enumerate(tcols.items(), 1):
         p = pairs.get(tc.upper())
@@ -495,18 +538,24 @@ def schema_analysis(db: Session, run: QARun, cfg: dict | None = None) -> dict:
             alias, sc = p["source"].split(".", 1)
             st = sources[alias].columns if alias in sources else []
             stype = next((c["type"] for c in st if c["name"].upper() == sc.upper()), None)
-            used.add(p["source"].upper())
-            if cfg.get("combine") == "UNION":
-                used |= {f"{a}.{sc}".upper() for a in cfg.get("sources") or []}
-            status = "TYPE_DIFFERS" if stype and _family(stype) != _family(tt) else "MATCHED" if sc.upper() == tc.upper() else "RENAMED"
+            for u in p.get("uses") or [p["source"]]:
+                used.add(u.upper())
+                if cfg.get("combine") == "UNION":
+                    used |= {f"{a}.{u.split('.', 1)[1]}".upper() for a in cfg.get("sources") or []}
+            method = str(p.get("method") or "DIRECT").upper()
+            if method != "DIRECT":
+                status = "COMPUTED"
+            else:
+                status = "TYPE_DIFFERS" if stype and _family(stype) != _family(tt) else "MATCHED" if sc.upper() == tc.upper() else "RENAMED"
             rows.append(
                 {
                     "position": i,
                     "target": tc,
                     "target_type": tt,
-                    "source": p["source"],
-                    "source_type": stype,
+                    "source": ", ".join(p.get("uses") or [p["source"]]),
+                    "source_type": stype if method == "DIRECT" else f"{method.lower()} rule",
                     "key": bool(p.get("key")),
+                    "method": method,
                     "status": status,
                 }
             )
@@ -522,24 +571,9 @@ def schema_analysis(db: Session, run: QARun, cfg: dict | None = None) -> dict:
                     "status": "IGNORED" if tc.upper() in ign_t else "NO_SOURCE",
                 }
             )
-    for a, d in sources.items():
-        for c in d.columns:
-            ref = f"{a}.{c['name']}"
-            if ref.upper() in used:
-                continue
-            rows.append(
-                {
-                    "position": None,
-                    "target": None,
-                    "target_type": None,
-                    "source": ref,
-                    "source_type": c["type"],
-                    "key": False,
-                    "status": "IGNORED" if ref.upper() in ign_s else "NO_TARGET",
-                }
-            )
+    # source columns without a target column are simply not used: mapping every source column is not required
     summary = {
-        s: sum(1 for r in rows if r["status"] == s) for s in ("MATCHED", "RENAMED", "TYPE_DIFFERS", "NO_SOURCE", "NO_TARGET", "IGNORED")
+        s: sum(1 for r in rows if r["status"] == s) for s in ("MATCHED", "RENAMED", "COMPUTED", "TYPE_DIFFERS", "NO_SOURCE", "IGNORED")
     }
     return {
         "target": {"alias": "target", "file": target.filename, "rows": target.row_count, "columns": len(tcols), "info": target.parse_info},
@@ -553,7 +587,21 @@ def schema_analysis(db: Session, run: QARun, cfg: dict | None = None) -> dict:
 
 
 # ------------------------------------------------------------------ the expected data (paired source columns, renamed)
-def expected_sql(cfg: dict) -> str:
+PY_PREFIX = "qa_in_"  # hidden stage columns that carry the inputs of Python rules
+
+
+def python_inputs(cfg: dict) -> dict[str, str]:
+    """Hidden stage column -> 'alias.COL' for every column of the compared sources (Python rules see the whole row)."""
+    refs: list[str] = []
+    for p in cfg.get("columns") or []:
+        if p.get("method") == "PYTHON":
+            refs += [r for r in p.get("all_inputs") or p.get("uses") or [] if r not in refs]
+    return {f"{PY_PREFIX}{i}": r for i, r in enumerate(refs)}
+
+
+def expected_sql(cfg: dict, py_inputs: dict[str, str] | None = None) -> str:
+    """The expected data: key and paired columns renamed to their target names; DIRECT columns as they are, SQL and
+    VISUAL rules as their (validated) expression. Python columns are filled afterwards in the sandbox."""
     srcs, combine, keys = cfg["sources"], cfg.get("combine") or "SINGLE", cfg.get("keys") or []
     base = srcs[0]
     if combine == "UNION":
@@ -561,51 +609,126 @@ def expected_sql(cfg: dict) -> str:
     else:
         rel = q("src_" + base)
     where = f" WHERE ({cfg['source_filter']})" if cfg.get("source_filter") else ""
-    alias_of = {base: "b"}
     joins = []
     if combine == "LOOKUP":
-        for i, a in enumerate(srcs[1:]):
+        for a in srcs[1:]:
             lk = cfg["lookup_keys"][a]
-            al = f"l{i}"
-            alias_of[a] = al
             cols = ", ".join(q(c) for c in lk)
             uniq = (
                 f"(SELECT * FROM {q('src_' + a)} WHERE ({cols}) IN (SELECT ({cols}) FROM {q('src_' + a)} GROUP BY ALL HAVING COUNT(*) = 1))"
             )
-            cond = " AND ".join(f"{al}.{q(c)} = b.{q(k['source'])}" for c, k in zip(lk, keys, strict=True))
-            joins.append(f"LEFT JOIN {uniq} {al} ON {cond}")
-    sel = [f"b.{q(k['source'])} AS {q(k['target'])}" for k in keys]
+            cond = " AND ".join(f"{q(a)}.{q(c)} = {q(base)}.{q(k['source'])}" for c, k in zip(lk, keys, strict=True))
+            joins.append(f"LEFT JOIN {uniq} {q(a)} ON {cond}")
+
+    def ref(r: str) -> str:
+        a, c = r.split(".", 1)
+        return f"{q(base if combine == 'UNION' else a)}.{q(c)}"
+
+    sel = [f"{q(base)}.{q(k['source'])} AS {q(k['target'])}" for k in keys]
     for p in cfg.get("columns") or []:
-        a, c = p["source"].split(".", 1)
-        ref = "b" if combine == "UNION" else alias_of[a]
-        sel.append(f"{ref}.{q(c)} AS {q(p['target'])}")
-    return f"SELECT {', '.join(sel)} FROM (SELECT * FROM {rel}{where}) b {' '.join(joins)}".strip()
+        m = p.get("method") or "DIRECT"
+        if m in ("SQL", "VISUAL"):
+            sel.append(f"({p['expression']}) AS {q(p['target'])}")
+        elif m == "PYTHON":
+            sel.append(f"NULL AS {q(p['target'])}")
+        else:
+            sel.append(f"{ref(p['source'])} AS {q(p['target'])}")
+    for hidden, r in (py_inputs or {}).items():
+        sel.append(f"{ref(r)} AS {q(hidden)}")
+    return f"SELECT {', '.join(sel)} FROM (SELECT * FROM {rel}{where}) {q(base)} {' '.join(joins)}".strip()
 
 
-def build_expected(db: Session, run: QARun, execution_id: str, actor: str) -> Dataset:
-    """Materialise the expected data for one execution from the uploaded sources (read-only, no derived values)."""
-    cfg = run.comparison
-    if not cfg:
-        raise ConfigError("Save the validation configuration first")
-    sources, _ = _files(db, run)
-    out_dir = run_dir(run.id, "expected", execution_id)
-    out = out_dir / "expected_from_sources.parquet"
+def _materialize(sources: dict[str, Dataset], cfg: dict, out: Path, limit: int | None = None) -> tuple[int, list[dict]]:
+    """Write the expected data to `out` (SQL stage in DuckDB, then the Python rules in the sandbox if there are any)."""
+    py = [p for p in cfg.get("columns") or [] if p.get("method") == "PYTHON"]
+    if py:  # Python rules may read any column of the compared sources through `row`
+        cfg = {
+            **cfg,
+            "columns": [
+                {**p, "all_inputs": [f"{a}.{c['name']}" for a in cfg["sources"] for c in sources[a].columns]}
+                if p.get("method") == "PYTHON"
+                else p
+                for p in cfg["columns"]
+            ],
+        }
+    py_inputs = python_inputs(cfg)
+    stage = out.with_name(out.stem + "_stage.parquet") if py else out
+    lit_path = lambda p: "'" + str(p).replace("'", "''") + "'"  # noqa: E731
     con = duckdb.connect(":memory:")
     try:
         con.execute("SET threads = 2")
         for a in cfg["sources"]:
-            path = str(sources[a].parquet_path).replace("'", "''")
-            con.execute(f"CREATE VIEW {q('src_' + a)} AS SELECT * FROM read_parquet('{path}')")
-        con.execute(f"COPY ({expected_sql(cfg)}) TO '{str(out).replace(chr(39), chr(39) * 2)}' (FORMAT PARQUET)")
-        n = con.execute(f"SELECT COUNT(*) FROM read_parquet('{str(out).replace(chr(39), chr(39) * 2)}')").fetchone()[0]
-        cols = [
-            {"name": r[0], "type": r[1]}
-            for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet('{str(out).replace(chr(39), chr(39) * 2)}')").fetchall()
-        ]
+            con.execute(f"CREATE VIEW {q('src_' + a)} AS SELECT * FROM read_parquet({lit_path(sources[a].parquet_path)})")
+        sql = expected_sql(cfg, py_inputs)
+        if limit:
+            sql = f"SELECT * FROM ({sql}) LIMIT {int(limit)}"
+        con.execute(f"COPY ({sql}) TO {lit_path(stage)} (FORMAT PARQUET)")
     except duckdb.Error as e:
         raise ConfigError(f"The expected data could not be built from the source files: {str(e).splitlines()[0]}") from e
     finally:
         con.close()
+    if py:
+        try:
+            column_rules.run_python(
+                stage, out, [{"target": p["target"], "code": p["python"], "input": p["source"]} for p in py], py_inputs, limit
+            )
+        except column_rules.RuleError as e:
+            raise ConfigError(f"A Python column rule failed: {e}") from e
+        finally:
+            stage.unlink(missing_ok=True)
+    with duckdb.connect(":memory:") as con:
+        n = con.execute(f"SELECT COUNT(*) FROM read_parquet({lit_path(out)})").fetchone()[0]
+        cols = [{"name": r[0], "type": r[1]} for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({lit_path(out)})").fetchall()]
+    return n, cols
+
+
+def preview_column(db: Session, run: QARun, cfg: dict, pair: dict, limit: int = 15) -> dict:
+    """Try one column rule on the first records: input values, the expected value it gives, and the target value."""
+    import tempfile
+
+    norm = normalize(db, run, {**cfg, "columns": [pair], "rules": [], "not_null": [], "expected_types": {}, "ignore_target": []})
+    p = norm["columns"][0]
+    sources, target = _files(db, run)
+    with tempfile.TemporaryDirectory(dir=run_dir(run.id, "expected")) as td:
+        out = Path(td) / "preview.parquet"
+        _materialize(sources, {**norm, "columns": [p]}, out, limit=limit)
+        keys = [k["target"] for k in norm["keys"]]
+        tp, ep = str(target.parquet_path).replace("'", "''"), str(out).replace("'", "''")
+        con = duckdb.connect(":memory:")
+        try:
+            con.execute(f"CREATE VIEW e AS SELECT * FROM read_parquet('{ep}')")
+            con.execute(f"CREATE VIEW t AS SELECT * FROM read_parquet('{tp}')")
+            tcol = _ci([c["name"] for c in target.columns], p["target"])
+            if keys:
+                tk = [_ci([c["name"] for c in target.columns], k) for k in keys]
+                on = " AND ".join(f"CAST(e.{q(k)} AS VARCHAR) = CAST(t.{q(x)} AS VARCHAR)" for k, x in zip(keys, tk, strict=True))
+                sql = (
+                    f"SELECT {', '.join(f'e.{q(k)}' for k in keys)}, e.{q(p['target'])} AS expected, "
+                    f"(SELECT ANY_VALUE(t.{q(tcol)}) FROM t WHERE {on}) AS target FROM e"
+                )
+            else:
+                sql = f"SELECT e.{q(p['target'])} AS expected, NULL AS target FROM e"
+            cur = con.execute(sql)
+            names = [d[0] for d in cur.description]
+            rows = [dict(zip(names, r, strict=True)) for r in cur.fetchall()]
+        finally:
+            con.close()
+    from .datasets import _jsonable
+
+    rows = [{k: _jsonable(v) for k, v in r.items()} for r in rows]
+    for r in rows:
+        r["match"] = None if not keys else (str(r["expected"]) == str(r["target"]))
+    return {"rule": {k: p.get(k) for k in ("method", "source", "uses", "expression", "python", "visual")}, "keys": keys, "rows": rows}
+
+
+def build_expected(db: Session, run: QARun, execution_id: str, actor: str) -> Dataset:
+    """Materialise the expected data for one execution from the uploaded sources and the saved column rules."""
+    cfg = run.comparison
+    if not cfg:
+        raise ConfigError("Save the validation configuration first")
+    sources, _ = _files(db, run)
+    out = run_dir(run.id, "expected", execution_id) / "expected_from_sources.parquet"
+    n, cols = _materialize(sources, cfg, out)
     from ..core.common import sha256_file
 
     ds = Dataset(
@@ -613,7 +736,7 @@ def build_expected(db: Session, run: QARun, execution_id: str, actor: str) -> Da
         role="ACTUAL_EXPECTED",
         track="ACTUAL",
         alias="expected",
-        label="Expected data: paired source columns renamed to target names",
+        label="Expected data: source columns and the configured column rules, named as the target",
         filename=out.name,
         file_format="parquet",
         size_bytes=out.stat().st_size,
@@ -630,6 +753,19 @@ def build_expected(db: Session, run: QARun, execution_id: str, actor: str) -> Da
 
 
 # ------------------------------------------------------------------ test pack
+def rule_text(p: dict, full: bool = False) -> str:
+    """How the expected value of a column is obtained, for titles and descriptions."""
+    m = p.get("method") or "DIRECT"
+    if m == "DIRECT":
+        return p["source"]
+    if m == "PYTHON":
+        code = (p.get("python") or "").strip()
+        return f"the Python rule on {p['source']}" + (f" ({code})" if full and len(code) <= 200 else "")
+    expr = (p.get("expression") or "").replace('"', "")
+    short = expr if len(expr) <= 80 or full else expr[:77] + "…"
+    return f"{short}" if m == "SQL" else f"{p['source']} through the visual steps" + (f" ({expr})" if full else "")
+
+
 class _Pack:
     def __init__(self, run: QARun):
         self.run, self.out, self.n = run, [], {}
@@ -716,7 +852,11 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
     pairs = cfg.get("columns") or []
     key_pairs = [{"target": k["target"], "source": f"{cfg['sources'][0]}.{k['source']}"} for k in keys]
     schema_spec = {
-        "pairs": key_pairs + [{"target": p["target"], "source": p["source"]} for p in pairs],
+        "pairs": key_pairs
+        + [
+            {"target": p["target"], "source": p["source"], "uses": p.get("uses") or [p["source"]], "method": p.get("method") or "DIRECT"}
+            for p in pairs
+        ],
         "sources": cfg["sources"],
         "combine": cfg.get("combine"),
         "ignore_target": cfg.get("ignore_target") or [],
@@ -772,7 +912,7 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
     b.add(
         "SCH",
         "POSITIVE",
-        "Target has the same number of columns as the source",
+        "Target has exactly the configured columns",
         {"type": "SCHEMA_CHECK", "aspect": "count", **schema_spec},
         expected="Equal column counts (ignored columns excluded)",
         priority="P2",
@@ -780,7 +920,7 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
     b.add(
         "SCH",
         "NEGATIVE",
-        "No source column is missing from the target",
+        "Every configured target column is present in the target file",
         {"type": "SCHEMA_CHECK", "aspect": "missing", **schema_spec},
         expected="0 missing columns",
         severity="CRITICAL",
@@ -789,7 +929,7 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
     b.add(
         "SCH",
         "NEGATIVE",
-        "Target has no additional columns without a source",
+        "Every target column has a source column or a rule",
         {"type": "SCHEMA_CHECK", "aspect": "extra", **schema_spec},
         expected="0 additional columns",
         priority="P2",
@@ -906,10 +1046,11 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
         b.add(
             "COL",
             "POSITIVE",
-            f"{p['target']} equals {p['source']} for every matched record",
+            f"{p['target']} equals {rule_text(p)} for every matched record",
             v,
             expected="0 differing records",
             blocked=no_key,
+            description=f"{p['target']} in the target is compared with {rule_text(p, full=True)}, record by record on the key.",
         )
         if checks.get("edge_cases") and single_key and p["target"] not in tkeys:
             a, _ = p["source"].split(".", 1)
@@ -920,7 +1061,8 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
                 b.add(
                     "COL",
                     "NEGATIVE",
-                    f"{p['target']} is carried over correctly for records with {desc}",
+                    f"{p['target']} is {'carried over' if (p.get('method') or 'DIRECT') == 'DIRECT' else 'computed'} correctly "
+                    f"for records with {desc}",
                     {**v, "scope": {"sql": sql, "desc": desc, "restrict": {"actual": single_key, "expected": single_key}}},
                     expected="0 differing records among those records (not evaluable if there are none)",
                     severity="MINOR",

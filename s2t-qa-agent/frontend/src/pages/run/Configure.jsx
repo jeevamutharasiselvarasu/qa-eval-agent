@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Save, Plus, Trash2, Wand2, KeyRound, Columns3, ShieldCheck, ListChecks, FileSearch } from 'lucide-react'
+import { Save, Plus, Trash2, Wand2, KeyRound, Columns3, ShieldCheck, ListChecks, FileSearch, Pencil } from 'lucide-react'
 import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, Empty, Loading, useAction, useLoad } from '../../components/ui.jsx'
 import StepNav from './StepNav.jsx'
+import ColumnRuleEditor, { METHODS, ruleSummary } from './ColumnRuleEditor.jsx'
 
 const COMPARE = [['AUTO', 'Auto'], ['NUMBER', 'Number'], ['TEXT', 'Text'], ['DATE', 'Date']]
 const TYPES = ['', 'INTEGER', 'DECIMAL', 'DATE', 'TIMESTAMP', 'BOOLEAN', 'TEXT']
@@ -26,8 +27,8 @@ export const RULE_KINDS = {
   CONDITION: { label: 'Every record satisfies a condition', value: "SQL condition, e.g. CREDIT_LIMIT >= 0 AND SEGMENT <> 'X'" },
 }
 const STATUS = {
-  MATCHED: ['Matched', 'PASS'], RENAMED: ['Matched (renamed)', 'PASS'], TYPE_DIFFERS: ['Type differs', 'FAIL'],
-  NO_SOURCE: ['No source column', 'BLOCKED'], NO_TARGET: ['Not in target', 'BLOCKED'], IGNORED: ['Ignored', 'SKIPPED'],
+  MATCHED: ['Matched', 'PASS'], RENAMED: ['Matched (renamed)', 'PASS'], COMPUTED: ['Computed by a rule', 'info'], TYPE_DIFFERS: ['Type differs', 'FAIL'],
+  NO_SOURCE: ['No source column or rule', 'BLOCKED'], IGNORED: ['Ignored', 'SKIPPED'],
 }
 
 /** Rule value as the user types it -> what the API expects. */
@@ -47,6 +48,8 @@ export default function Configure() {
   const [cfg, setCfg] = useState(null)
   const [schema, setSchema] = useState(null)
   const [err, setErr] = useState(null)
+  const [editing, setEditing] = useState(null)
+  const [visualMeta] = useLoad(() => api.get('/standalone/visual-steps'), [])
   const [busy, act] = useAction()
   useEffect(() => { if (loaded?.config) setCfg(structuredClone({ ...loaded.config, rules: (loaded.config.rules || []).map(r => ({ ...r, text: ruleText(r) })) })) }, [loaded])
 
@@ -80,6 +83,17 @@ export default function Configure() {
     if (cur) set({ columns: cfg.columns.map(p => p === cur ? { ...p, ...patch } : p) })
     else set({ columns: [...cfg.columns, { target: t, source: '', compare: 'AUTO', tolerance: 0, trim: false, case_insensitive: false, ...patch }] })
   }
+  const setRule = (t, rule) => {
+    const cur = pairOf(t)
+    const keep = cur ? { compare: cur.compare, tolerance: cur.tolerance, trim: cur.trim, case_insensitive: cur.case_insensitive } : {}
+    const next = { ...keep, ...rule, target: t }
+    set({ columns: cur ? cfg.columns.map(x => x === cur ? next : x) : [...cfg.columns, next] })
+  }
+  const chooseMethod = (t, m) => {
+    const cur = pairOf(t)
+    if (m === 'DIRECT') setRule(t, { method: 'DIRECT', source: cur?.source || '' })
+    else setEditing({ ...(cur || { target: t, compare: 'AUTO', tolerance: 0 }), target: t, method: m })
+  }
   const toggleIn = (list, v, on) => on ? [...new Set([...(list || []), v])] : (list || []).filter(x => x !== v)
   const save = () => act('save', async () => {
     setErr(null)
@@ -106,7 +120,7 @@ export default function Configure() {
       {err && <Alert kind="err">{err}</Alert>}
 
       <Card title={<span className="row gap-s"><FileSearch size={16} />Schema analysis</span>}
-        sub="Source and target columns side by side through the configuration below. It updates as you edit."
+        sub="Every target column, with the source column or rule it is compared with. Each target column needs a source column or a rule (or tick Ignore). Source columns you do not map are simply not used. It updates as you edit."
         actions={<Btn icon={Wand2} busy={busy === 'sug'} onClick={resuggest} title="Replace the form with a fresh suggestion">Suggest again</Btn>} flush>
         <div className="card-b row wrap gap-l small">
           {[target, ...used].map(d => <span key={d.id}><Badge s={d.role === 'TARGET' ? 'info' : ''}>{d.role === 'TARGET' ? 'Target' : d.alias}</Badge>{' '}
@@ -130,13 +144,13 @@ export default function Configure() {
                 <td className="mono small">{r.source ?? <span className="muted">—</span>}</td>
                 <td className="tiny muted mono">{r.source_type}</td>
                 <td><Badge s={s}>{l}</Badge></td>
-                <td>{(['NO_SOURCE', 'NO_TARGET', 'IGNORED'].includes(r.status)) && <input type="checkbox" checked={ign} aria-label={`Ignore ${r.target || r.source}`}
+                <td>{(['NO_SOURCE', 'IGNORED'].includes(r.status)) && <input type="checkbox" checked={ign} aria-label={`Ignore ${r.target || r.source}`}
                   onChange={e => r.target ? set({ ignore_target: toggleIn(cfg.ignore_target, r.target, e.target.checked) })
                     : set({ ignore_source: toggleIn(cfg.ignore_source, r.source, e.target.checked) })} />}</td>
               </tr>)
           })}</tbody>
         </table></div>}
-        <div className="card-b tiny muted">"No source column" and "Not in target" make the missing / additional column tests fail unless you pair or ignore the column.</div>
+        <div className="card-b tiny muted">A target column with "No source column or rule" fails the schema test unless you pair it, write a rule for it, or tick Ignore. Mapping every source column is not required.</div>
       </Card>
 
       <Card title={<span className="row gap-s"><KeyRound size={16} />Records: sources and key</span>}
@@ -178,16 +192,21 @@ export default function Configure() {
       </Card>
 
       <Card title={<span className="row gap-s"><Columns3 size={16} />Column relationships</span>}
-        sub="For each target column, the source column it is compared with and how. Names may differ. Leave the source empty if the column has no source counterpart." flush>
+        sub="For each target column, what it is compared with: a source column as it is (Direct), or a rule you write in SQL, Python or the visual builder. Names may differ. Leave the source empty if the column has no source counterpart." flush>
         <div className="tw"><table className="t cfg-table">
-          <thead><tr><th>Target column</th><th>Source column</th><th>Compare as</th><th>Tolerance</th><th>Trim</th><th>Ignore case</th><th>Expected type</th><th>Not null</th></tr></thead>
+          <thead><tr><th>Target column</th><th>Rule</th><th>Source column / rule</th><th>Compare as</th><th>Tolerance</th><th>Trim</th><th>Ignore case</th><th>Expected type</th><th>Not null</th></tr></thead>
           <tbody>{tcols.filter(t => !keyTargets.has(t.toUpperCase())).map(t => {
             const p = pairOf(t)
             return (
               <tr key={t}>
                 <td className="mono small">{t}{p?.suggested_by && <div className="tiny muted">suggested: {p.suggested_by}</div>}</td>
-                <td><select value={p?.source || ''} aria-label={`Source for ${t}`} onChange={e => setPair(t, { source: e.target.value })}>
-                  <option value="">— no source —</option>{srcOptions.map(o => <option key={o}>{o}</option>)}</select></td>
+                <td><select value={p?.method || 'DIRECT'} aria-label={`Rule type for ${t}`} onChange={e => chooseMethod(t, e.target.value)}>
+                  {METHODS.map(([v, l, d]) => <option key={v} value={v} title={d}>{l}</option>)}</select></td>
+                <td style={{ maxWidth: 360 }}>{(p?.method || 'DIRECT') === 'DIRECT'
+                  ? <select value={p?.source || ''} aria-label={`Source for ${t}`} onChange={e => setPair(t, { source: e.target.value, method: 'DIRECT' })}>
+                    <option value="">— no source —</option>{srcOptions.map(o => <option key={o}>{o}</option>)}</select>
+                  : <div className="row gap-s"><span className="mono tiny grow" style={{ overflowWrap: 'anywhere' }} title={ruleSummary(p)}>{ruleSummary(p) || <span className="muted">no rule yet</span>}</span>
+                    <button className="btn sm" aria-label={`Edit rule for ${t}`} onClick={() => setEditing(p)}><Pencil size={12} />Edit</button></div>}</td>
                 <td><select value={p?.compare || 'AUTO'} disabled={!p} aria-label={`Compare ${t} as`} onChange={e => setPair(t, { compare: e.target.value })}>
                   {COMPARE.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></td>
                 <td><input type="number" min="0" step="0.0001" style={{ width: 86 }} disabled={!p} value={p?.tolerance ?? 0} aria-label={`Tolerance for ${t}`}
@@ -202,6 +221,9 @@ export default function Configure() {
           })}</tbody>
         </table></div>
       </Card>
+
+      {editing && <ColumnRuleEditor runId={runId} pair={editing} config={body} columns={srcOptions} meta={visualMeta}
+        onClose={() => setEditing(null)} onSave={(rule) => { setRule(editing.target, rule); setEditing(null) }} />}
 
       <div className="grid g2">
         <Card title={<span className="row gap-s"><ListChecks size={16} />Checks</span>} sub="File, schema, key and column checks always run. These are optional.">
