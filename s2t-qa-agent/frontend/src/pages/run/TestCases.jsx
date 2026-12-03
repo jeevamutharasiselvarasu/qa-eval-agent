@@ -6,6 +6,7 @@ import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, Empty, Loading, Modal, useAction, useLoad } from '../../components/ui.jsx'
 import { ResultModal } from './ExecutionMonitor.jsx'
+import { isStandalone } from './flow.js'
 
 export const TYPE_STYLE = {
   POSITIVE: { bg: '#e6f5ec', fg: '#137a3e', label: 'Positive' },
@@ -39,6 +40,37 @@ export function useLatestResults(runId, refreshKey = 0) {
   return [map, execIds]
 }
 
+/** Standalone test categories, in pack order, with what they check. */
+export const CATEGORIES = [
+  ['File validation', 'How each file was read: readable, not empty, a clean header, one consistent delimiter.'],
+  ['Schema validation', 'Columns of the source and the target through the configured pairs: count, missing, additional, names, order, data types.'],
+  ['Record comparison', 'Records matched on the key: record count, missing and additional records, duplicate and empty keys.'],
+  ['Column comparison', 'Each target column against its source column on every matched record, and separately on edge-case records.'],
+  ['Data quality', 'Not-null columns, expected data types and duplicate records in the target.'],
+  ['User rules', 'Only the rules you added in the configuration.'],
+  ['Statistical validation', 'Counts, distinct values, sum, minimum and maximum per column pair.'],
+]
+
+/** Every field of a test case: scenario, steps, expected result and its measurable acceptance criterion. */
+export function TestDetail({ t, onClose }) {
+  return (
+    <Modal title={`${t.id} · ${t.title}`} onClose={onClose} footer={<button className="btn" onClick={onClose}>Close</button>}>
+      <dl className="kv">
+        <dt>Category</dt><dd>{t.category}</dd>
+        <dt>Type</dt><dd><TypeBadge t={t.test_type} /></dd>
+        {t.description && t.description !== t.title && <><dt>Description</dt><dd>{t.description}</dd></>}
+        <dt>Preconditions</dt><dd>{t.preconditions || '—'}</dd>
+        <dt>Steps</dt><dd><ol style={{ margin: 0, paddingLeft: 18 }}>{(t.steps || []).map((x, i) => <li key={i}>{x}</li>)}</ol></dd>
+        <dt>Expected result</dt><dd>{t.expected_result || '—'}</dd>
+        <dt>Acceptance criteria</dt><dd><b>{t.acceptance || '—'}</b></dd>
+        {t.validation?.scope && <><dt>Records checked</dt><dd>Only records with {t.validation.scope.desc} (not evaluable if there are none)</dd></>}
+        {t.blocked_reason && <><dt>Blocked</dt><dd style={{ color: 'var(--blocked)' }}>{t.blocked_reason}</dd></>}
+        {t.ac_ids?.length > 0 && <><dt>Jira criteria</dt><dd className="mono">{t.ac_ids.join(', ')}</dd></>}
+      </dl>
+    </Modal>
+  )
+}
+
 export const BASIS = {
   ACCEPTANCE_CRITERIA: 'Acceptance criteria', TRANSFORMATION_LOGIC: 'Transformation logic', GENERAL: 'General checks',
 }
@@ -50,7 +82,9 @@ function TriBox({ ids, sel, onChange }) {
 }
 
 export default function TestCases() {
-  const { runId, reload: reloadRun, meta } = useRun()
+  const { runId, run, reload: reloadRun, meta } = useRun()
+  const sa = isStandalone(run)
+  const [detail, setDetail] = useState(null)
   const canApprove = ['approver', 'admin'].includes(meta?.role)
   const navigate = useNavigate()
   const [data, reload] = useLoad(() => api.get(`/runs/${runId}/test-cases`), [runId])
@@ -70,7 +104,7 @@ export default function TestCases() {
   const tcs = all.filter(t => (type === 'ALL' || t.test_type === type) && (scopeF === 'ALL' || (scopeF === 'EDGE' ? !!t.validation?.scope : !t.validation?.scope)) && (basis === 'ALL' || t.basis === basis))
     .sort((x, y) => x.id.localeCompare(y.id, undefined, { numeric: true }))
   const acs = data?.coverage?.acceptance_criteria || []
-  const groups = [
+  const groups = sa ? CATEGORIES.map(([title, text]) => ({ key: title, title, text, tests: tcs.filter(t => t.category === title) })) : [
     ...acs.map(a => ({ key: a.ac_id, title: a.ac_id, text: a.text, tests: tcs.filter(t => t.ac_ids.includes(a.ac_id)) })),
     { key: 'TL', title: 'Transformation logic', text: 'Derived from the SQL itself: every function, CASE, COALESCE, ROUND, join, filter and GROUP BY it uses.', tests: tcs.filter(t => t.basis === 'TRANSFORMATION_LOGIC') },
     { key: 'GEN', title: 'General', text: 'Reconciliation and data-quality checks that apply to every target.', tests: tcs.filter(t => !t.ac_ids.length && t.basis !== 'TRANSFORMATION_LOGIC') },
@@ -83,8 +117,8 @@ export default function TestCases() {
   }
   const selected = all.filter(t => sel?.has(t.id))
   const runnable = selected.filter(t => t.state !== 'BLOCKED').length
-  const sqlOk = pack?.transformation === 'APPROVED'
-  const approved = pack?.pack_approved && sqlOk
+  const sqlOk = sa || pack?.transformation === 'APPROVED'
+  const approved = sa ? !!pack?.pack_approved : pack?.pack_approved && sqlOk
   const needsBuild = pack && (!pack.built || pack.stale)
   const runSelected = (approveFirst) => act('run', async () => {
     if (approveFirst) await api.post(`/runs/${runId}/test-pack/approve`, { decision: 'APPROVED', reason: '' })
@@ -97,30 +131,36 @@ export default function TestCases() {
     if (reason) act('rej', async () => { await api.post(`/runs/${runId}/test-pack/approve`, { decision: 'REJECTED', reason }); refresh() }, 'Test pack rejected')
   }
   const rebuild = () => act('build', async () => { await api.post(`/runs/${runId}/test-pack`); refresh() }, 'Test pack rebuilt (your selection is kept)')
+  const packSub = sa
+    ? 'Built from the saved validation configuration and the uploaded files: every test compares the target file with the source files directly (no Jira, no transformation). Edge cases check only the records that have that situation and are reported as not evaluable when there are none.'
+    : 'Built from the acceptance criteria and from the transformation logic. Every test checks the uploaded target against the expected target the approved SQL builds from the uploaded sources. Negative and edge cases check only the records in the uploaded data that hit that situation, and are skipped if there are none.'
+  const types = sa ? ['POSITIVE', 'NEGATIVE'] : ['POSITIVE', 'NEGATIVE', 'EDGE', 'GENERAL']
   const LABELS = { REQUIREMENTS: 'Requirements & answers', DATASETS: 'Source and target files', MAPPINGS: 'Target column rules',
     TEST_CASES: 'Test cases', EXECUTION_SETTINGS: 'Execution settings' }
 
   return (
     <div className="col">
       <StepNav step="tests" />
-      <Card title="Test pack" sub="Built from the acceptance criteria and from the transformation logic. Every test checks the uploaded target against the expected target the approved SQL builds from the uploaded sources. Negative and edge cases check only the records in the uploaded data that hit that situation, and are skipped if there are none."
-        actions={<><Badge s={approved ? 'APPROVED' : needsBuild ? 'STALE' : 'PENDING'}>{approved ? 'Test pack approved' : needsBuild ? 'Needs rebuild' : 'Test pack not approved yet'}</Badge>
+      <Card title="Test pack" sub={packSub}
+        actions={<>{sa ? (needsBuild && <Badge s="STALE">Needs rebuild</Badge>) : <Badge s={approved ? 'APPROVED' : needsBuild ? 'STALE' : 'PENDING'}>{approved ? 'Test pack approved' : needsBuild ? 'Needs rebuild' : 'Test pack not approved yet'}</Badge>}
           <Btn icon={RefreshCw} busy={busy === 'build'} onClick={rebuild}>Rebuild test pack</Btn></>}>
         {!pack ? <Loading /> : <>
-          {pack.stale && <div className="mb"><Alert kind="warn">Requirements, data or the transformation changed after this pack was built. Rebuild it before approving.</Alert></div>}
+          {pack.stale && <div className="mb"><Alert kind="warn">{sa ? 'The files or the configuration changed after this pack was built. Rebuild it before running.'
+            : 'Requirements, data or the transformation changed after this pack was built. Rebuild it before approving.'}</Alert></div>}
           <div className="row wrap gap-l">
-            {['POSITIVE', 'NEGATIVE', 'EDGE', 'GENERAL'].map(k => <div key={k} className="row gap-s"><TypeBadge t={k} /><b>{pack.by_type[k]}</b></div>)}
+            {types.map(k => <div key={k} className="row gap-s"><TypeBadge t={k} /><b>{pack.by_type[k]}</b></div>)}
             <span className="small muted">· {pack.test_cases} test cases · {pack.blocked_tests} blocked</span>
           </div>
           <div className="row wrap gap-l small mt-s">
-            {Object.entries(BASIS).map(([k, l]) => <span key={k}>{l}: <b>{pack.by_basis?.[k] ?? 0}</b></span>)}
+            {sa ? Object.entries(pack.by_category || {}).filter(([, n]) => n).map(([k, n]) => <span key={k}>{k}: <b>{n}</b></span>)
+              : Object.entries(BASIS).map(([k, l]) => <span key={k}>{l}: <b>{pack.by_basis?.[k] ?? 0}</b></span>)}
           </div>
           {pack.logic_note && <div className="tiny muted mt-s">No transformation-logic tests: {pack.logic_note}</div>}
         </>}
         <div className="row wrap gap-s mt">
           <SlidersHorizontal size={14} className="muted" />
-          <div className="seg">{['ALL', 'POSITIVE', 'NEGATIVE', 'EDGE', 'GENERAL'].map(k => <button key={k} className={type === k ? 'on' : ''} onClick={() => setType(k)}>{k === 'ALL' ? 'All types' : TYPE_STYLE[k].label}</button>)}</div>
-          <div className="seg">{[['ALL', 'All sources'], ...Object.entries(BASIS)].map(([k, l]) => <button key={k} className={basis === k ? 'on' : ''} onClick={() => setBasis(k)}>{l}</button>)}</div>
+          <div className="seg">{['ALL', ...types].map(k => <button key={k} className={type === k ? 'on' : ''} onClick={() => setType(k)}>{k === 'ALL' ? 'All types' : TYPE_STYLE[k].label}</button>)}</div>
+          {!sa && <div className="seg">{[['ALL', 'All sources'], ...Object.entries(BASIS)].map(([k, l]) => <button key={k} className={basis === k ? 'on' : ''} onClick={() => setBasis(k)}>{l}</button>)}</div>}
           <div className="seg">{[['ALL', 'All records'], ['WHOLE', 'Whole target'], ['EDGE', 'Edge-case records']].map(([k, l]) => <button key={k} className={scopeF === k ? 'on' : ''} onClick={() => setScopeF(k)}>{l}</button>)}</div>
         </div>
       </Card>
@@ -136,7 +176,8 @@ export default function TestCases() {
           {tcs.length !== all.length && <>
             <button className="btn sm" onClick={() => choose(tcs.map(t => t.id), true)}>Select shown ({tcs.length})</button>
             <button className="btn sm" onClick={() => choose(tcs.map(t => t.id), false)}>Deselect shown</button></>}
-          {!sqlOk ? <span className="btn primary" aria-disabled="true" style={{ opacity: 0.45, cursor: 'not-allowed' }}><Play size={14} />Run selected</span>
+          {sa && pack?.blockers?.length > 0 && !needsBuild ? <span className="btn primary" aria-disabled="true" style={{ opacity: 0.45, cursor: 'not-allowed' }}><Play size={14} />Run selected</span>
+            : !sqlOk ? <span className="btn primary" aria-disabled="true" style={{ opacity: 0.45, cursor: 'not-allowed' }}><Play size={14} />Run selected</span>
             : needsBuild ? <Btn className="primary" icon={RefreshCw} busy={busy === 'build'} onClick={rebuild}>Rebuild test pack</Btn>
               : approved ? <Btn className="primary" icon={Play} busy={busy === 'run'} disabled={!selected.length} onClick={() => runSelected(false)}>Run selected ({selected.length}) and create report</Btn>
                 : canApprove ? <>
@@ -144,12 +185,14 @@ export default function TestCases() {
                   <Btn className="primary" icon={CheckCircle2} busy={busy === 'run'} disabled={!selected.length || !pack?.can_approve} onClick={() => runSelected(true)}>Approve test pack and run selected ({selected.length})</Btn></>
                   : <span className="btn primary" aria-disabled="true" style={{ opacity: 0.45, cursor: 'not-allowed' }}>Waiting for an approver</span>}
         </div>
+        {sa && pack?.blockers?.length > 0 && <div className="small mt-s"><Alert kind="warn">{pack.blockers[0]}. <Link to={`/runs/${runId}/configure`}>Go to step 1</Link>.</Alert></div>}
+        {sa && !pack?.blockers?.length && <div className="tiny muted mt-s">Standalone runs need no approval: the saved configuration defines what is checked.</div>}
         {!sqlOk && <div className="small mt-s"><Alert kind="warn">The SQL is not approved yet. <Link to={`/runs/${runId}/studio`}>Go back to step 2</Link> and approve it, then come back here.</Alert></div>}
         {sqlOk && !approved && !needsBuild && <div className="tiny muted mt-s">
           {canApprove ? 'Approving covers the whole test pack below; you can still change which tests run afterwards without approving again.'
             : `Your role (${meta?.role}) can choose tests but cannot approve. An approver or admin must approve the test pack.`}
           {pack?.blockers?.filter(b => !b.startsWith('Approve the transformation')).map(b => <div key={b} style={{ color: 'var(--blocked)' }}>{b}</div>)}</div>}
-        {pack && <details className="mt-s"><summary className="tiny">What approving the test pack covers</summary>
+        {pack && !sa && <details className="mt-s"><summary className="tiny">What approving the test pack covers</summary>
           <table className="t mt-s"><tbody>{Object.entries(pack.artifacts).filter(([, v]) => v.status !== 'NOT_READY').map(([k, v]) => (
             <tr key={k}><td className="small">{LABELS[k]}</td><td className="small muted">{v.artifact_version}</td><td><Badge s={v.status} /></td></tr>))}</tbody></table>
           {pack.ignored_requirements.length + pack.ignored_mappings.length > 0 && <div className="tiny muted mt-s">
@@ -157,12 +200,14 @@ export default function TestCases() {
         </details>}
       </div>}
 
-      {!data ? <Loading /> : !data.test_cases.length ? <Card><Empty>No test cases yet. Complete the <Link to={`/runs/${runId}/requirements`}>Requirements</Link>; the test pack is built automatically.</Empty></Card> :
+      {!data ? <Loading /> : !data.test_cases.length ? <Card><Empty>{sa
+        ? <>No test cases yet. Save the <Link to={`/runs/${runId}/configure`}>validation configuration</Link>; the test pack is built from it.</>
+        : <>No test cases yet. Complete the <Link to={`/runs/${runId}/requirements`}>Requirements</Link>; the test pack is built automatically.</>}</Empty></Card> :
         groups.filter(g => g.tests.length).map(g => (
           <Card key={g.key} title={<div className="row top gap-s">{sel && <TriBox ids={g.tests.map(t => t.id)} sel={sel} onChange={choose} />}
             <span className="badge outline">{g.title}</span><span className="small" style={{ fontWeight: 500 }}>{g.text}</span></div>} flush>
             <div className="tw"><table className="t">
-              <thead><tr><th style={{ width: 28 }} /><th>ID</th><th>Type</th><th>Test case</th><th>Records checked</th><th>Expected result</th><th>Last result</th><th /></tr></thead>
+              <thead><tr><th style={{ width: 28 }} /><th>ID</th><th>Type</th><th>Test case</th><th>Records checked</th><th>Acceptance criteria</th><th>Last result</th><th /></tr></thead>
               <tbody>{g.tests.map(t => {
                 const r = results[t.id]
                 const on = sel?.has(t.id)
@@ -171,23 +216,25 @@ export default function TestCases() {
                     <td><input type="checkbox" checked={!!on} onChange={e => choose([t.id], e.target.checked)} aria-label={`Select ${t.id}`} /></td>
                     <td className="mono small nowrap">{t.id}</td>
                     <td><TypeBadge t={t.test_type} /></td>
-                    <td style={{ maxWidth: 380 }}>{t.title}{t.rationale && <div className="tiny muted">{t.rationale}</div>}</td>
+                    <td style={{ maxWidth: 380 }}><button className="linklike" onClick={() => setDetail(t)} title="Show steps and acceptance criteria">{t.title}</button>
+                      {t.rationale && !sa && <div className="tiny muted">{t.rationale}</div>}</td>
                     <td className="small" style={{ maxWidth: 220 }}>{t.validation?.scope
                       ? <span title={t.validation.scope.sql}><Filter size={12} /> Only records with {t.validation.scope.desc}</span>
-                      : <span className="muted">Whole uploaded target</span>}</td>
-                    <td className="small" style={{ maxWidth: 240 }}>{t.expected_result}</td>
+                      : <span className="muted">{t.category === 'File validation' || t.category === 'Schema validation' ? 'File / columns' : 'Whole uploaded target'}</span>}</td>
+                    <td className="small" style={{ maxWidth: 280 }}>{t.acceptance || t.expected_result}</td>
                     <td className="nowrap">
                       {t.state === 'BLOCKED' ? <span title={t.blocked_reason}><Badge s="BLOCKED" /></span>
                         : r ? <button className="btn sm ghost" style={{ padding: 0 }} onClick={() => setOpenRes({ r, ex: execIds[t.id] })}><Badge s={r.status} /></button>
                           : <span className="tiny muted">not run</span>}
                       {t.state === 'BLOCKED' && <div className="tiny" style={{ color: 'var(--blocked)', maxWidth: 220, whiteSpace: 'normal' }}>{t.blocked_reason}</div>}
                     </td>
-                    <td className="nowrap">{t.validation.type === 'COLUMN_MATCH' && <button className="btn sm" onClick={() => setTune(t)}>Tune</button>}</td>
+                    <td className="nowrap">{t.validation.type === 'COLUMN_MATCH' && !sa && <button className="btn sm" onClick={() => setTune(t)}>Tune</button>}</td>
                   </tr>)
               })}</tbody>
             </table></div>
           </Card>
         ))}
+      {detail && <TestDetail t={detail} onClose={() => setDetail(null)} />}
       {openRes && <ResultModal r={openRes.r} exId={openRes.ex} onClose={() => setOpenRes(null)} />}
       {tune && <TuneModal t={tune} onClose={() => setTune(null)} onSave={(b) => { patch(tune, b, 'Test updated: the test pack must be approved again'); setTune(null) }} />}
     </div>

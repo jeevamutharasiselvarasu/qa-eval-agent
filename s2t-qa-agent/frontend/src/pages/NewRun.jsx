@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Upload, X, Play, CheckCircle2, Circle, Loader2, Search, Cloud } from 'lucide-react'
+import { Upload, X, Play, CheckCircle2, Circle, Loader2, Search, Cloud, Ticket, FileStack, Settings2 } from 'lucide-react'
 import { api } from '../api.js'
 import { Alert, Badge, Btn, Card, PageHeader, useToast } from '../components/ui.jsx'
 import BlobPath, { StoragePath, blobName, describeCheck } from '../components/BlobPath.jsx'
@@ -29,11 +29,42 @@ function SourceTabs({ mode, setMode }) {
   )
 }
 
+/** How a delimited file is read: delimiter, header row, column names (all optional; detected when left empty). */
+export function FileOptions({ value = {}, onChange }) {
+  const set = (k, v) => onChange({ ...value, [k]: v })
+  return (
+    <div className="grid g3 small" style={{ gap: 8 }}>
+      <label className="field">Delimiter<select value={value.delimiter || ''} onChange={e => set('delimiter', e.target.value)} aria-label="Delimiter">
+        <option value="">Detect</option><option value=",">Comma ,</option><option value=";">Semicolon ;</option><option value="|">Pipe |</option><option value={'\t'}>Tab</option></select></label>
+      <label className="field">Header row<select value={value.header || ''} onChange={e => set('header', e.target.value)} aria-label="Header row">
+        <option value="">First row has the column names</option><option value="no">No header: I give the names</option></select></label>
+      <label className="field">Column names (optional)<input value={value.column_names || ''} placeholder="ID, NAME, AMOUNT" onChange={e => set('column_names', e.target.value)}
+        title="Comma-separated. Replaces the names in the file, or names a file without a header row." /></label>
+    </div>
+  )
+}
+
+const optsOf = (o = {}) => ({ delimiter: o.delimiter || '', header: o.header || '', column_names: o.column_names || '' })
+const appendOpts = (fd, o = {}) => { Object.entries(optsOf(o)).forEach(([k, v]) => v && fd.append(k, v)) }
+
+function ModeCard({ on, icon: Icon, title, text, onClick }) {
+  return (
+    <button type="button" className={`mode-card ${on ? 'on' : ''}`} onClick={onClick} aria-pressed={on}>
+      <span className="ic"><Icon size={18} /></span>
+      <span><b>{title}</b><span className="small muted">{text}</span></span>
+    </button>
+  )
+}
+
 const alias = (n) => n.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase().replace(/^(\d)/, 'ds_$1')
 
 export default function NewRun({ meta }) {
   const nav = useNavigate()
   const toast = useToast()
+  const [mode, setMode] = useState('JIRA')
+  const sa = mode === 'STANDALONE'
+  const [tgtOpts, setTgtOpts] = useState({})
+  const [optsFor, setOptsFor] = useState(null)
   const [key, setKey] = useState('DATA-1234')
   const [name, setName] = useState('')
   const [sources, setSources] = useState([])
@@ -50,12 +81,45 @@ export default function NewRun({ meta }) {
   const addSources = (files) => setSources(s => [...s, ...files.map(f => ({ file: f, alias: alias(f.name), label: f.name }))])
   const addBlobSource = ({ path, check }) => setSources(s => [...s, { path, check, alias: alias(blobName(path)), label: blobName(path) }])
   const sendSource = (runId, s) => s.path
-    ? api.post(`/runs/${runId}/datasets/sources/blob`, { path: s.path, alias: s.alias, label: s.label })
-    : (() => { const fd = new FormData(); fd.append('file', s.file); fd.append('alias', s.alias); fd.append('label', s.label); return api.upload(`/runs/${runId}/datasets/sources`, fd) })()
+    ? api.post(`/runs/${runId}/datasets/sources/blob`, { path: s.path, alias: s.alias, label: s.label, ...optsOf(s.opts) })
+    : (() => { const fd = new FormData(); fd.append('file', s.file); fd.append('alias', s.alias); fd.append('label', s.label); appendOpts(fd, s.opts); return api.upload(`/runs/${runId}/datasets/sources`, fd) })()
   const sendTarget = (runId) => target.path
-    ? api.post(`/runs/${runId}/datasets/target/blob`, { path: target.path, label: target.name })
-    : (() => { const fd = new FormData(); fd.append('file', target); fd.append('label', target.name); return api.upload(`/runs/${runId}/datasets/target`, fd) })()
-  const canGo = key.trim() && sources.length && target && !busy
+    ? api.post(`/runs/${runId}/datasets/target/blob`, { path: target.path, label: target.name, ...optsOf(tgtOpts) })
+    : (() => { const fd = new FormData(); fd.append('file', target); fd.append('label', target.name); appendOpts(fd, tgtOpts); return api.upload(`/runs/${runId}/datasets/target`, fd) })()
+  const canGo = (sa || key.trim()) && sources.length && target && !busy
+
+  async function goStandalone() {
+    setErr(null)
+    const plan = ['Create standalone run (no Jira)', ...sources.map(s => `${s.path ? 'Read' : 'Upload'} source: ${s.alias}`),
+      target?.path ? 'Read target from storage' : 'Upload target', 'Read and profile the files', 'Suggest a validation configuration']
+    setSteps(plan.map(l => ({ label: l, state: 'todo' })))
+    const mark = (i, state, note) => setSteps(prev => prev.map((p, j) => j === i ? { ...p, state, note } : p))
+    let i = 0
+    let runId = null
+    try {
+      mark(i, 'run')
+      const run = await api.post('/runs', { mode: 'STANDALONE', name: name.trim() || `Standalone validation · ${target.name}` })
+      runId = run.id
+      mark(i++, 'done', run.id)
+      for (const s of sources) {
+        mark(i, 'run')
+        const d = await sendSource(runId, s)
+        mark(i++, 'done', `${d.row_count} rows · ${d.columns.length} columns${d.parse_info?.delimiter ? ` · delimiter ${d.parse_info.delimiter === '\t' ? 'TAB' : d.parse_info.delimiter}` : ''}`)
+      }
+      mark(i, 'run')
+      const t = await sendTarget(runId)
+      mark(i++, 'done', `${t.row_count} rows · ${t.columns.length} columns`)
+      mark(i, 'run'); await api.post(`/runs/${runId}/profile`); mark(i++, 'done')
+      mark(i, 'run')
+      const cfg = await api.get(`/runs/${runId}/standalone/config`)
+      mark(i++, 'done', cfg.config ? `${cfg.config.columns.length} column pair(s) suggested${cfg.config.keys.length ? ` · key ${cfg.config.keys.map(k => k.target).join(' + ')}` : ' · no key suggested'}` : 'No suggestion')
+      toast('Run created: review the suggested configuration and save it')
+      nav(`/runs/${runId}/configure`)
+    } catch (e) {
+      mark(i, 'err', e.message)
+      setErr({ msg: e.message, runId })
+    }
+  }
 
   async function go() {
     setErr(null)
@@ -106,10 +170,23 @@ export default function NewRun({ meta }) {
 
   return (
     <div>
-      <PageHeader title="New QA run" description="Enter a Jira ticket, add one or more source files and the target file to validate." />
+      <PageHeader title="New QA run" description={sa ? 'Add one or more source files and the target file to validate. No Jira ticket is needed.'
+        : 'Enter a Jira ticket, add one or more source files and the target file to validate.'} />
+      <Card title="Validation mode" className="mb">
+        <div className="mode-pick" role="radiogroup" aria-label="Validation mode">
+          <ModeCard on={!sa} icon={Ticket} title="Jira-driven validation" onClick={() => { setMode('JIRA'); setSteps([]) }}
+            text="Requirements and acceptance criteria come from a Jira ticket. The app builds the SQL from them and tests the target against it." />
+          <ModeCard on={sa} icon={FileStack} title="Standalone validation" onClick={() => { setMode('STANDALONE'); setSteps([]) }}
+            text="No Jira. Compare the target file directly with the source files using a key, column pairs and your own rules." />
+        </div>
+      </Card>
       <div className="grid g2" style={{ gridTemplateColumns: 'minmax(0,1.4fr) minmax(0,1fr)' }}>
         <div className="col">
-          <Card title="1 · Jira ticket" actions={meta && <Badge s={meta.jira_mode === 'mock' ? 'MOCK' : 'APPROVED'} title={meta.jira_site}>{meta.jira_mode === 'mock' ? 'Sample tickets' : 'Jira Cloud connected'}</Badge>}>
+          {sa && <Card title="1 · Run details">
+            <label className="field">Run name<input value={name} onChange={e => setName(e.target.value)} placeholder="Customer dimension load check" /></label>
+            <div className="tiny muted mt-s">No Jira ticket, requirements or transformation are used. After the upload you configure the key and the column pairs.</div>
+          </Card>}
+          {!sa && <Card title="1 · Jira ticket" actions={meta && <Badge s={meta.jira_mode === 'mock' ? 'MOCK' : 'APPROVED'} title={meta.jira_site}>{meta.jira_mode === 'mock' ? 'Sample tickets' : 'Jira Cloud connected'}</Badge>}>
             <div className="grid g2">
               <label className="field">Issue key
                 <span className="row gap-s"><input value={key} onChange={e => { setKey(e.target.value.toUpperCase()); setTicket(null) }} placeholder="DATA-1234" className="grow" />
@@ -126,20 +203,24 @@ export default function NewRun({ meta }) {
                 {ticket.acceptance_criteria.length === 0 && <div className="tiny mt-s">No acceptance criteria were found. Tests will be limited to general reconciliation.</div>}
               </Alert></div>) : <div className="mt"><Alert kind="err">{ticket.error}</Alert></div>)}
             {meta?.jira_mode === 'mock' && <div className="tiny muted mt-s">Using built-in sample tickets (try DATA-1234 or SALES-77). Connect your Jira Cloud site in <Link to="/settings">Settings</Link>.</div>}
-          </Card>
-          <Card title="2 · Source datasets" sub="Each source becomes a SQL table / Python sources[...] key under its alias." actions={<SourceTabs mode={srcMode} setMode={setSrcMode} />}>
+          </Card>}
+          <Card title="2 · Source datasets" sub={sa ? 'One or more source files. Each gets an alias used in the configuration.' : 'Each source becomes a SQL table / Python sources[...] key under its alias.'} actions={<SourceTabs mode={srcMode} setMode={setSrcMode} />}>
             {srcMode === 'file' ? <Drop multiple onFiles={addSources} label="Drop source files or click to browse" /> : <BlobPath onAdd={addBlobSource} addLabel="Add source" />}
             {sources.length > 0 && <div className="tw mt"><table className="t">
               <thead><tr><th>File or path</th><th>Alias (table name)</th><th>Label</th><th /></tr></thead>
-              <tbody>{sources.map((s, i) => (
+              <tbody>{sources.map((s, i) => ([
                 <tr key={i}>
                   <td className="small" style={{ maxWidth: 260, overflowWrap: 'anywhere' }}>{s.path
                     ? <><StoragePath uri={s.path} /><div className="tiny muted">{describeCheck(s.check)}</div></>
                     : <>{s.file.name}<div className="tiny muted">{(s.file.size / 1024).toFixed(1)} KB</div></>}</td>
                   <td><input value={s.alias} onChange={e => setSources(x => x.map((y, j) => j === i ? { ...y, alias: e.target.value } : y))} style={{ width: 150 }} /></td>
                   <td><input value={s.label} onChange={e => setSources(x => x.map((y, j) => j === i ? { ...y, label: e.target.value } : y))} /></td>
-                  <td><button className="btn ghost sm" onClick={() => setSources(x => x.filter((_, j) => j !== i))} aria-label="Remove"><X size={14} /></button></td>
-                </tr>))}</tbody>
+                  <td className="nowrap"><button className={`btn ghost sm ${s.opts && Object.values(s.opts).some(Boolean) ? 'on' : ''}`} title="File options: delimiter, header, column names"
+                    aria-label={`File options for ${s.alias}`} onClick={() => setOptsFor(optsFor === i ? null : i)}><Settings2 size={14} /></button>
+                    <button className="btn ghost sm" onClick={() => setSources(x => x.filter((_, j) => j !== i))} aria-label="Remove"><X size={14} /></button></td>
+                </tr>,
+                optsFor === i && <tr key={`o${i}`}><td colSpan={4}><FileOptions value={s.opts} onChange={o => setSources(x => x.map((y, j) => j === i ? { ...y, opts: o } : y))} /></td></tr>,
+                ])).flat()}</tbody>
             </table></div>}
           </Card>
           <Card title="3 · Existing target dataset" sub="Exactly one target per run. It is never modified." actions={!target && <SourceTabs mode={tgtMode} setMode={setTgtMode} />}>
@@ -147,13 +228,15 @@ export default function NewRun({ meta }) {
               <div className="row between"><div style={{ overflowWrap: 'anywhere' }}>{target.path
                 ? <><b>{target.name}</b><StoragePath uri={target.path} /><div className="tiny muted">{describeCheck(target.check)}</div></>
                 : <><b>{target.name}</b> <span className="muted small">{(target.size / 1024).toFixed(1)} KB</span></>}</div>
-                <button className="btn ghost sm" onClick={() => setTarget(null)}><X size={14} />Remove</button></div>
+                <button className="btn ghost sm" onClick={() => { setTarget(null); setTgtOpts({}) }}><X size={14} />Remove</button></div>
             ) : tgtMode === 'file' ? <Drop onFiles={(f) => setTarget(f[0])} label="Drop the target file or click to browse" />
               : <BlobPath addLabel="Use as target" onAdd={({ path, check }) => setTarget({ path, check, name: blobName(path) })} />}
+            {target && <details className="mt-s"><summary className="small">File options (delimiter, header row, column names)</summary>
+              <div className="mt-s"><FileOptions value={tgtOpts} onChange={setTgtOpts} /></div></details>}
           </Card>
         </div>
         <div className="col">
-          <Card title="Execution settings">
+          {!sa && <Card title="Execution settings">
             <div className="grid g2">
               <label className="field">Default numeric tolerance<input type="number" step="0.0001" min="0" value={settings.default_numeric_tolerance} onChange={e => setSettings({ ...settings, default_numeric_tolerance: e.target.value })} /></label>
             </div>
@@ -162,10 +245,10 @@ export default function NewRun({ meta }) {
               <label className="row gap-s"><input type="checkbox" checked={settings.ci} onChange={e => setSettings({ ...settings, ci: e.target.checked })} />Case-insensitive</label>
             </div>
             <div className="tiny muted mt-s">Column tolerances derived from Jira precision rules override the default. Settings are part of the approval set.</div>
-          </Card>
+          </Card>}
           <Card title="Start">
-            <Btn className="primary" icon={Play} onClick={go} disabled={!canGo} busy={busy}>Create run</Btn>
-            {!canGo && !busy && <div className="tiny muted mt-s">Requires a Jira key, at least one source and a target.</div>}
+            <Btn className="primary" icon={Play} onClick={sa ? goStandalone : go} disabled={!canGo} busy={busy}>{sa ? 'Create standalone run' : 'Create run'}</Btn>
+            {!canGo && !busy && <div className="tiny muted mt-s">{sa ? 'Requires at least one source and a target.' : 'Requires a Jira key, at least one source and a target.'}</div>}
             {steps.length > 0 && <div className="col gap-s mt">
               {steps.map((s, i) => (
                 <div key={i} className="row top gap-s small">

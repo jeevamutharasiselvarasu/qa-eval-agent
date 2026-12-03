@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { GitCompare } from 'lucide-react'
 import { api } from '../api.js'
-import { Badge, Btn, Card, Empty, Loading, Modal, PageHeader, ResultBar, StatePill, fmtDate, useAction, useLoad } from '../components/ui.jsx'
+import { Badge, Btn, Card, Empty, Loading, Modal, PageHeader, ResultBar, StatePill, fmtDate, useAction, useLoad, ModeBadge } from '../components/ui.jsx'
 
 export default function RunHistory() {
   const [q, setQ] = useState('')
@@ -23,11 +23,11 @@ export default function RunHistory() {
       <Card flush>
         {!runs ? <Loading /> : !runs.length ? <Empty>No runs match.</Empty> : (
           <div className="tw"><table className="t">
-            <thead><tr><th>Run</th><th>Jira</th><th>State</th><th>Executions (select two to compare)</th><th>Created</th></tr></thead>
+            <thead><tr><th>Run</th><th>Mode</th><th>State</th><th>Executions (select two to compare)</th><th>Created</th></tr></thead>
             <tbody>{runs.map(r => (
               <tr key={r.id}>
                 <td><Link to={`/runs/${r.id}`}>{r.name}</Link><div className="tiny muted mono">{r.id} · {r.created_by}</div></td>
-                <td className="mono">{r.jira_key}</td>
+                <td className="nowrap"><ModeBadge run={r} />{r.jira_key && <div className="tiny mono mt-s">{r.jira_key}</div>}</td>
                 <td><div className="row wrap gap-s"><StatePill state={r.status} />{r.exception_state && <StatePill state={r.exception_state} />}</div></td>
                 <td>{r.executions.length ? <div className="col gap-s">{r.executions.map(e => (
                   <label key={e.id} className="row gap-s small">

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -28,7 +28,8 @@ router = APIRouter()
 
 
 class RunCreate(BaseModel):
-    jira_key: str = Field(min_length=3, max_length=40)
+    mode: Literal["JIRA", "STANDALONE"] = "JIRA"
+    jira_key: str | None = Field(default=None, max_length=40)
     name: str = Field(default="", max_length=200)
     project: str = Field(default="default", max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
     settings: dict[str, Any] = Field(default_factory=dict)
@@ -38,18 +39,20 @@ class RunCreate(BaseModel):
 def create_run(body: RunCreate, db: DB, p: Analyst):
     if not p.can_access(body.project):
         raise HTTPException(403, "No access to project")
-    run = wf(run_svc.create_run, db, body.jira_key, p.user, body.project, body.name, body.settings)
+    run = wf(run_svc.create_run, db, (body.jira_key or "").strip() or None, p.user, body.project, body.name, body.settings, body.mode)
     return row(run)
 
 
 @router.get("/runs")
-def list_runs(db: DB, p: Viewer, q: str = "", status: str = ""):
+def list_runs(db: DB, p: Viewer, q: str = "", status: str = "", mode: str = ""):
     stmt = select(QARun).order_by(QARun.created_at.desc())
     out = []
     for r in db.scalars(stmt):
         if not p.can_access(r.project):
             continue
-        if q and q.lower() not in (r.jira_key + " " + r.name + " " + r.id).lower():
+        if q and q.lower() not in ((r.jira_key or "") + " " + r.name + " " + r.id).lower():
+            continue
+        if mode and (r.mode or "JIRA") != mode.upper():
             continue
         if status and r.status != status and r.exception_state != status:
             continue
@@ -71,10 +74,18 @@ def list_runs(db: DB, p: Viewer, q: str = "", status: str = ""):
 def get_run_detail(run_id: str, db: DB, p: Viewer):
     run = get_run(db, run_id, p)
     c = lambda m, *w: db.scalar(select(func.count()).select_from(m).where(*w))  # noqa: E731
-    spec = target_spec.build_spec(db, run)
+    if run.mode == "STANDALONE":
+        from ...services import standalone
+
+        spec = {"ready": False, "open_items": [], "columns": []}
+        extra = {"standalone": standalone.status(db, run)}
+    else:
+        spec = target_spec.build_spec(db, run)
+        extra = {}
     return row(
         run,
         {
+            **extra,
             "requirements_ready": spec["ready"],
             "approvals": approval_svc.approval_state(db, run.id),
             "counts": {

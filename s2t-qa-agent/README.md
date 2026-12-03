@@ -1,9 +1,14 @@
-# S2T QA Agent — Jira-driven Source-to-Target QA Validation
+# S2T QA Agent — Source-to-Target QA Validation (Jira-driven or standalone)
 
-This web app validates data pipelines. It reads requirements from a Jira ticket and lets you upload source and
-target datasets. It then builds the expected target from approved transformation logic (SQL, Python or a visual
-builder) and runs deterministic checks, including edge-case checks on the uploaded records, and produces Excel, HTML, JSON and
-Power BI reports.
+This web app validates data pipelines in one of two modes, chosen when you start a run:
+
+* **Jira-driven validation** reads requirements from a Jira ticket, builds the expected target from approved
+  transformation logic (SQL, Python or a visual builder) and tests the uploaded target against it.
+* **Standalone validation** needs no Jira ticket, requirements or transformation logic: it compares the uploaded
+  target file directly with the uploaded source files through a key and column pairs you confirm, plus any rules you add.
+
+Both modes use the same deterministic validation engine (edge cases are checked on the uploaded records; nothing is
+invented) and produce the same report in Excel, HTML (printable to PDF), JSON and Power BI formats.
 
 > This is a working **prototype**, not production software. For how it works internally and what is and isn't
 > implemented, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -154,6 +159,31 @@ and one formatted table per section. The approval history is on the **Audit** ta
 The sample target contains four deliberate errors, and the run should find all of them: C102 net amount −100,
 C105 name not trimmed or upper-cased, C108 missing, and C999 extra.
 
+### Try standalone validation (about 2 minutes)
+
+1. Click **New QA run** and choose **Standalone validation**. Give the run a name.
+2. Upload `sample_data/standalone/customers_source.csv` as the source and `sample_data/standalone/customer_dim_target.csv`
+   as the target. The **⚙** button next to a file (and *File options* under the target) sets the delimiter, whether
+   the first row is a header, and column names; by default they are detected. Click **Create standalone run**.
+3. **Step 1 · Configure.** The app suggests a configuration from column names and data values (here it pairs
+   `CUST_ID ↔ CUSTOMER_ID` and `JOINED_ON ↔ JOIN_DATE`, whose names differ). The schema analysis shows source and
+   target columns side by side. Review the key, the column pairs (compare as number, text or date; tolerance; trim;
+   ignore case), expected data types, not-null columns, the optional checks and your own rules (pattern, range,
+   allowed values, maximum length, date format, not blank, unique, or a row condition). Tick *Ignore* for
+   `LOAD_TS`, which has no source column. Nothing is used until you click **Save configuration**, which also builds
+   the test pack. No approval is needed.
+4. **Step 2 · Test cases.** File, schema, record, column, data-quality, rule and statistics test cases, each
+   positive or negative, with preconditions, steps, expected result and a measurable acceptance criterion (click a
+   test to see them). Click **Run selected and create report**.
+5. **Step 3 · Results & report.** The sample target has deliberate errors and all are found: C009 missing, C011
+   added twice (an additional record and a duplicate key), C003 credit limit 0 instead of empty, C006 credit limit
+   4000 instead of 40000, C005 first name with a trailing space and C008 an invalid e-mail.
+
+Standalone runs never call Jira, never generate transformation logic and never treat a pattern observed in the
+data as a rule: uniqueness, not-null and value rules are checked only where you configured them. The backend
+refuses Jira-only operations on standalone runs (and standalone configuration on Jira runs), so this does not
+depend on the UI.
+
 **Why edge cases are checked on the uploaded records.** Testing the app's own SQL on generated data would only show
 that the SQL agrees with the requirements it was built from. Edge-case checks on the uploaded records test the
 developer's real output exactly where bugs usually hide. If the developer's pipeline forgets a TRIM, ignores the
@@ -262,7 +292,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 273 passed
+.\.venv\Scripts\python -m pytest -q                      :: everything: 336 passed
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -274,7 +304,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 40 passed
+npm test              :: 48 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```
@@ -317,10 +347,10 @@ s2t-qa-agent/
 │   │                   test generation, validation, execution, reports
 │   ├── app/            application code (api/routers per area, services, templates for the report)
 │   ├── fixtures/jira/  sample Jira tickets used in mock mode (DATA-1234, SALES-77)
-│   ├── tests/          unit/ and integration/ tests (pytest)
+│   ├── tests/          unit/ and integration/ tests (pytest), incl. test_standalone_mode.py
 │   └── requirements.txt
 ├── frontend/           React UI (Vite); component tests next to the pages (*.test.jsx)
-├── sample_data/        demo source and target files
+├── sample_data/        demo source and target files (standalone/ for the standalone demo)
 ├── docs/               ARCHITECTURE.md (design, safety model, status and gaps) and screenshots
 ├── .vscode/            ready-made VS Code tasks and run configurations
 └── .env.example        configuration template

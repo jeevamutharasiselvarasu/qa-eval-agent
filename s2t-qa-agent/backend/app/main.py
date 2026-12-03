@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
 
 from .api.routes import router
 from .config import get_settings
@@ -44,6 +45,11 @@ def create_app() -> FastAPI:
         resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
         return resp
+
+    @app.exception_handler(SQLAlchemyError)
+    async def database_error(request: Request, exc: SQLAlchemyError):  # database down, locked or failing
+        log.error("Database error on %s: %s", request.url.path, str(exc).splitlines()[0][:300])
+        return JSONResponse({"detail": "The database is not available right now; nothing was changed. Try again shortly."}, status_code=503)
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):  # never leak internals

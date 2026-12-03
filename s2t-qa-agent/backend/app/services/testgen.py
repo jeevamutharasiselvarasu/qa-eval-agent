@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..core.common import audit, set_state
 from ..models import ColumnMapping, Dataset, QARun, Requirement, RequirementGap, TestCase
+from . import testcase_text
 from .rule_model import base_key, build_model, right_key
 
 OPEN = ("OPEN", "BLOCKED", "ACCEPTED_LIMITATION")  # a limitation keeps dependent tests BLOCKED
@@ -182,10 +183,7 @@ class _Builder:
         tid = f"TC-{group}-{n:02d}"
         req_ids = sorted(set(req_ids))
         ac_ids = [group] if group.startswith("AC") else []  # general and logic checks stay in their own groups
-        steps = ["Run the approved SQL on the uploaded source files to build the expected target"]
-        if scope:
-            steps.append(f"Find the records in the uploaded data with {scope['desc']} (skipped if there are none)")
-        steps += [f"Check the uploaded target ({validation.get('type')})", "Store the result and evidence"]
+        steps = testcase_text.steps(validation, "JIRA")
         tc = TestCase(
             id=tid,
             run_id=self.ctx.run.id,
@@ -206,7 +204,8 @@ class _Builder:
             state="BLOCKED" if blocked else "READY",
             blocked_reason=blocked,
             status="ACCEPTED",
-            preconditions="Approved SQL and test pack; uploaded source and target files.",
+            preconditions=testcase_text.preconditions("JIRA", validation),
+            acceptance=testcase_text.acceptance(validation),
             steps=steps,
             basis=basis or ("ACCEPTANCE_CRITERIA" if group.startswith("AC") else "GENERAL"),
         )

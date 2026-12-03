@@ -39,6 +39,13 @@ def selected_ids(db: Session, run: QARun, track: str) -> list[str]:
 
 
 def idempotency_key(db: Session, run: QARun, track: str) -> str:
+    if run.mode == "STANDALONE":
+        from . import standalone
+
+        tests = [[t.id, t.validation, t.state] for t in db.scalars(select(TestCase).where(TestCase.run_id == run.id).order_by(TestCase.id))]
+        return sha256_obj(
+            {"mode": "STANDALONE", "basis": standalone.basis(db, run), "tests": tests, "selected": selected_ids(db, run, track)}
+        )
     st = approval_state(db, run.id)
     v = current_version(db, run.id)
     fps = sorted(
@@ -62,9 +69,16 @@ def start(db: Session, run: QARun, track: str, actor: str, force: bool = False) 
     """Create (or reuse) an execution. Returns (execution, reused)."""
     if track != "ACTUAL":
         raise ExecutionError("Only the uploaded-data track exists", 400)
-    missing = missing_approvals(db, run.id, track)
-    if missing:
-        raise ExecutionError("Execution requires current approvals. Not approved: " + "; ".join(missing))
+    if run.mode == "STANDALONE":  # no approvals; the saved configuration and an up-to-date pack are required
+        from . import standalone
+
+        st = standalone.status(db, run)
+        if st["blockers"]:
+            raise ExecutionError("The validation cannot run yet: " + "; ".join(st["blockers"]))
+    else:
+        missing = missing_approvals(db, run.id, track)
+        if missing:
+            raise ExecutionError("Execution requires current approvals. Not approved: " + "; ".join(missing))
     if track == "ACTUAL" and not db.scalars(select(Dataset).where(Dataset.run_id == run.id, Dataset.role == "TARGET")).first():
         raise ExecutionError("Upload the target dataset first", 400)
     chosen = selected_ids(db, run, track)
@@ -84,13 +98,14 @@ def start(db: Session, run: QARun, track: str, actor: str, force: bool = False) 
     if done and not force:
         audit(db, actor, "EXECUTION_REUSED", run.id, "EXECUTION", done.id, track=track)
         return done, True
-    v = current_version(db, run.id)
+    v = current_version(db, run.id) if run.mode != "STANDALONE" else None
     ex = Execution(
         run_id=run.id,
         track=track,
+        mode=run.mode or "JIRA",
         status="QUEUED",
         idempotency_key=key,
-        transformation_version_id=v.id,
+        transformation_version_id=v.id if v else None,
         settings=dict(run.settings or {}),
         started_by=actor,
         selected_test_ids=chosen,
@@ -101,7 +116,7 @@ def start(db: Session, run: QARun, track: str, actor: str, force: bool = False) 
     )
     db.add(ex)
     db.flush()
-    audit(db, actor, "EXECUTION_STARTED", run.id, "EXECUTION", ex.id, track=track, key=key, forced=force)
+    audit(db, actor, "EXECUTION_STARTED", run.id, "EXECUTION", ex.id, mode=ex.mode, track=track, key=key, forced=force)
     return ex, False
 
 
@@ -115,7 +130,7 @@ def retry(db: Session, ex: Execution, actor: str) -> Execution:
     if ex.status not in ("PARTIAL_SUCCESS", "FAILED", "INTERRUPTED", "CANCELLED"):
         raise ExecutionError(f"Only failed, partial, interrupted or cancelled executions can be retried (status {ex.status})")
     run = db.get(QARun, ex.run_id)
-    missing = missing_approvals(db, run.id, ex.track)
+    missing = missing_approvals(db, run.id, ex.track) if run.mode != "STANDALONE" else []
     if missing:
         raise ExecutionError("Approvals are no longer current: " + "; ".join(missing))
     if idempotency_key(db, run, ex.track) != ex.idempotency_key:
@@ -149,9 +164,31 @@ def recover_interrupted() -> int:
 # ------------------------------------------------------------------ worker
 def _expected_actual(db: Session, run: QARun, ex: Execution, actor: str) -> dict[str, dict]:
     """Produce (or reuse checkpointed) expected/actual/sources per evaluation unit. Returns unit -> paths."""
-    v = current_version(db, run.id)
     units: dict[str, dict] = {}
     ids = dict(ex.expected_dataset_ids or {})
+    if run.mode == "STANDALONE":
+        from . import standalone
+
+        set_state(db, run, "VALIDATION_IN_PROGRESS", actor)
+        sources, target = standalone._files(db, run)
+        exp = db.get(Dataset, ids["ACTUAL"]) if ids.get("ACTUAL") else None
+        if not exp or not Path(exp.parquet_path).exists():
+            try:
+                exp = standalone.build_expected(db, run, ex.id, actor)
+            except standalone.ConfigError as e:
+                raise RuntimeError(f"EXPECTED_DATA_FAILED: {e}") from e
+            ids["ACTUAL"] = exp.id
+            ex.expected_dataset_ids = ids
+            db.commit()
+        units["ACTUAL"] = {
+            "expected": Path(exp.parquet_path),
+            "actual": Path(target.parquet_path),
+            "sources": {a: Path(d.parquet_path) for a, d in sources.items()},
+            "expected_id": exp.id,
+            "files": standalone.file_facts(db, run),
+        }
+        return units
+    v = current_version(db, run.id)
     if ex.track == "ACTUAL":  # the only track
         set_state(db, run, "ACTUAL_TRANSFORMATION_IN_PROGRESS", actor)
         inputs = actual_inputs(db, run.id)
@@ -180,6 +217,8 @@ def _expected_actual(db: Session, run: QARun, ex: Execution, actor: str) -> dict
             "actual": Path(target.parquet_path),
             "sources": {a: Path(d.parquet_path) for a, d in inputs.items()},
             "expected_id": exp.id,
+            "files": {"actual": {**(target.parse_info or {}), "file": target.filename}}
+            | {"src_" + a: {**(d.parse_info or {}), "file": d.filename} for a, d in inputs.items()},
         }
     return units
 
@@ -188,7 +227,7 @@ def _evaluate(tc: dict, unit: dict, open_gaps: set[str], max_rows: int) -> dict:
     t0 = time.perf_counter()
     started = utcnow()
     try:
-        ctx = ValidationContext(unit["expected"], unit["actual"], unit["sources"], max_rows)
+        ctx = ValidationContext(unit["expected"], unit["actual"], unit["sources"], max_rows, unit.get("files"))
         try:
             reason = evaluate_guards(ctx, tc["validation"].get("guards", []), open_gaps)
             if reason:

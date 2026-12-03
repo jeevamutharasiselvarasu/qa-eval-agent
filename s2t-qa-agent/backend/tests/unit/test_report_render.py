@@ -5,12 +5,16 @@ import copy
 import pytest
 from openpyxl import load_workbook
 
-from app.services.report_render import ac_rows, html_context, render_html, render_xlsx, verdict
+from app.services.report_render import ac_rows, config_rows, html_context, render_html, render_xlsx, sections, verdict
 
 DATA = {
     "summary": {
         "qa_run_id": "RUN-1",
         "run_name": "Customer master",
+        "validation_mode": "JIRA",
+        "execution_date": "2026-12-01T10:00:00+00:00",
+        "duration_seconds": 3.2,
+        "pass_percentage": 50.0,
         "jira_ticket": "DATA-1",
         "jira_source": "MOCK",
         "generated_for_executions": ["EXE-1"],
@@ -161,7 +165,17 @@ def test_html_report_contains_the_story_and_escapes_untrusted_text():
         "3 of 4 test cases",
     ):
         assert text in out, text
-    assert out.count("<h2 id=") == 9
+    assert out.count("<h2 id=") == 9  # sections A-G plus the Jira appendix (transformation, approvals)
+    for title in (
+        "Execution summary",
+        "File validation",
+        "Schema comparison",
+        "Test case results",
+        "Data comparison",
+        "Failure analysis",
+        "Final QA conclusion",
+    ):
+        assert title in out, title
 
 
 def test_html_report_without_failures_or_transformation():
@@ -169,7 +183,7 @@ def test_html_report_without_failures_or_transformation():
     d["test_results"] = [r for r in d["test_results"] if r["status"] != "FAIL"]
     d["failure_analysis"], d["transformation"], d["column_differences"] = [], None, []
     out = render_html(d)
-    assert "No failed tests." in out and "No failures to analyse." in out and "No column differences." in out
+    assert "No failures to analyse." in out and "No column differences." in out
 
 
 def test_excel_workbook_has_a_summary_and_formatted_tables(tmp_path):
@@ -178,23 +192,26 @@ def test_excel_workbook_has_a_summary_and_formatted_tables(tmp_path):
     wb = load_workbook(path)
     assert wb.sheetnames == [
         "Summary",
-        "Acceptance criteria",
+        "File validation",
+        "Schema comparison",
         "Test results",
+        "Data comparison",
         "Column differences",
         "Columns compared",
-        "Reconciliation",
         "Failure analysis",
+        "Acceptance criteria",
         "Column rules",
         "Approvals",
         "Audit events",
     ]
     s = wb["Summary"]
     assert s["A1"].value == "QA validation report" and s["B4"].value == "Failed"
+    assert s["B7"].value == "Jira-driven validation"
     tr = wb["Test results"]
-    assert [c.value for c in tr[1]][:4] == ["Test", "AC", "From", "Type"]
+    assert [c.value for c in tr[1]][:5] == ["Test case ID", "Test scenario", "Category", "Positive / Negative", "Acceptance criteria"]
     assert tr["D2"].value == "Positive" and tr["F3"].value == "Only records with a null customers.NAME"
     assert tr.freeze_panes == "A2" and tr.tables and tr.page_setup.orientation == "landscape"
-    status_col = [c.value for c in tr[1]].index("Result") + 1
+    status_col = [c.value for c in tr[1]].index("Status") + 1
     assert tr.cell(row=2, column=status_col).fill.fgColor.rgb.endswith("FDECEA")  # failed result highlighted
 
 
@@ -208,7 +225,7 @@ def test_excel_empty_sheet_says_so(tmp_path):
 
 def test_column_differences_come_from_the_table_comparison_not_the_tests(tmp_path):
     out = render_html(DATA)
-    assert "compared with the uploaded target on 3 record(s) matched by CUSTOMER_ID, across 2 column(s)" in out
+    assert "compared with the target file on 3 record(s) matched by CUSTOMER_ID, across 2 column(s)" in out
     assert "1 difference found" in out
     path = tmp_path / "r.xlsx"
     render_xlsx(DATA, path)
@@ -222,4 +239,105 @@ def test_comparison_not_run_is_explained():
     d["column_comparison"] = {"status": "ERROR", "message": "No business key, so records cannot be matched"}
     d["column_differences"] = []
     out = render_html(d)
-    assert "No business key, so records cannot be matched" in out and "By column" not in out
+    assert "No business key, so records cannot be matched" in out and "Column-level mismatches</h3>" not in out
+
+
+STANDALONE = {
+    **copy.deepcopy(DATA),
+    "traceability": [],
+    "mappings": [],
+    "transformation": None,
+    "configuration": {
+        "sources": ["customers"],
+        "combine": "SINGLE",
+        "keys": [{"target": "CUST_ID", "source": "CUSTOMER_ID"}],
+        "columns": [{"target": "NAME", "source": "customers.NAME", "compare": "TEXT", "tolerance": 0, "trim": True}],
+        "ignore_target": ["LOAD_TS"],
+        "checks": {"record_count": True, "statistics": False},
+        "rules": [{"id": "R1", "kind": "REGEX", "column": "EMAIL", "value": "^.+@.+$", "description": "e-mail"}],
+    },
+    "file_validation": [
+        {
+            "role": "Target",
+            "file": "t.csv",
+            "format": "CSV",
+            "delimiter": ";",
+            "header": "Yes",
+            "size_bytes": 10,
+            "records": 3,
+            "columns": 2,
+            "issues": "duplicate column names: A",
+            "status": "FAIL",
+        }
+    ],
+    "schema_comparison": {
+        "basis": "configured column pairs",
+        "rows": [
+            {
+                "target": "CUST_ID",
+                "target_type": "VARCHAR",
+                "source": "customers.CUSTOMER_ID",
+                "source_type": "VARCHAR",
+                "result": "Matched (renamed)",
+                "status": "RENAMED",
+            }
+        ],
+        "matched": 1,
+        "missing": ["customers.EMAIL"],
+        "additional": [],
+        "type_differences": [],
+    },
+    "data_comparison": {
+        "status": "OK",
+        "keys": ["CUST_ID"],
+        "expected_records": 3,
+        "target_records": 4,
+        "matched_records": 3,
+        "unmatched_records": 1,
+        "missing_target_records": 0,
+        "additional_target_records": 1,
+        "duplicate_keys_in_target": 0,
+        "duplicate_rows_in_target": 0,
+        "column_level_mismatches": 1,
+        "record_level_mismatches": 1,
+    },
+    "conclusion": {"status": "FAIL", "title": "Failed", "text": "Not passed. 1 test case(s) failed."},
+}
+STANDALONE["summary"] = {**DATA["summary"], "validation_mode": "STANDALONE", "jira_ticket": None}
+
+
+def test_standalone_report_has_no_jira_parts_and_shows_its_configuration(tmp_path):
+    out = render_html(STANDALONE)
+    assert "Standalone validation" in out and "Jira acceptance criteria" not in out and "SQL version" not in out
+    assert "Appendix: validation configuration" in out and "CUST_ID ↔ CUSTOMER_ID" in out
+    assert "duplicate column names: A" in out and "Additional target records" in out and "Not passed." in out
+    assert [k for k, _ in sections(STANDALONE)][-1] == "config"
+    path = tmp_path / "s.xlsx"
+    render_xlsx(STANDALONE, path)
+    wb = load_workbook(path)
+    assert "Configuration" in wb.sheetnames and "Approvals" not in wb.sheetnames and "Acceptance criteria" not in wb.sheetnames
+    assert wb["Summary"]["B8"].value == "– (standalone)"
+
+
+def test_failure_analysis_keeps_facts_apart_from_ai_advice():
+    d = copy.deepcopy(DATA)
+    d["failure_analysis"][0].update(
+        {
+            "title": "NAME follows UPPER(NAME)",
+            "affected_columns": "NAME",
+            "affected_records": 1,
+            "ai_observation": ["Maybe lower()"],
+            "ai_recommendation": ["Check UPPER"],
+            "confirmed_root_cause": "",
+            "actual_result": "1 of 3 records differ",
+        }
+    )
+    out = render_html(d)
+    for text in ("AI observation", "Recommendation", "Maybe lower()", "Not established by the evidence yet", "1 value differs"):
+        assert text in out, text
+
+
+def test_config_rows_are_readable():
+    rows = {r["setting"]: r["value"] for r in config_rows(STANDALONE["configuration"])}
+    assert rows["Key"] == "CUST_ID ↔ CUSTOMER_ID" and rows["Column NAME"] == "customers.NAME (text, trimmed)"
+    assert rows["Rule R1"].startswith("regex EMAIL") and config_rows(None) == []

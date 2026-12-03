@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FLOW, stepState } from './flow.js'
+import { FLOW, FLOWS, flowFor, stepState } from './flow.js'
 import { baseRun } from '../../test/render.jsx'
 
 describe('straight flow', () => {
@@ -20,5 +20,18 @@ describe('straight flow', () => {
 
   it('requirements are not done until the SQL exists', () => {
     expect(stepState(baseRun({ transformation_version: null })).requirements.done).toBe(false)
+  })
+
+  it('a standalone run has its own three steps and no Jira steps', () => {
+    const run = baseRun({ mode: 'STANDALONE', jira_key: '', standalone: { configured: false, built: false, blockers: ['Save the validation configuration (step 1)'] } })
+    expect(flowFor(run).map(s => `${s.n}:${s.key}`)).toEqual(['1:configure', '2:tests', '3:results'])
+    expect(flowFor(baseRun())).toBe(FLOWS.JIRA)
+    const st = stepState(run)
+    expect(st.configure).toEqual({ done: false, todo: 'Save the validation configuration to continue' })
+    expect(st.requirements).toBeUndefined()
+    const ready = stepState({ ...run, standalone: { configured: true, built: true, stale: false, config_problems: [] } })
+    expect(ready.configure.done).toBe(true)
+    const stale = stepState({ ...run, standalone: { configured: true, built: true, stale: true, blockers: ['Files changed: rebuild it'] } })
+    expect(stale.configure).toEqual({ done: false, todo: 'Files changed: rebuild it' })
   })
 })

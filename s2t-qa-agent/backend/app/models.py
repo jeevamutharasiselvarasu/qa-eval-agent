@@ -58,7 +58,11 @@ class QARun(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("RUN"))
     project: Mapped[str] = mapped_column(String(64), index=True, default="default")
     name: Mapped[str] = mapped_column(String(200), default="")
-    jira_key: Mapped[str] = mapped_column(String(64), index=True)
+    # JIRA: requirements from a Jira ticket -> SQL -> tests.  STANDALONE: source and target files only, no Jira.
+    mode: Mapped[str] = mapped_column(String(16), default="JIRA", index=True)
+    jira_key: Mapped[str] = mapped_column(String(64), index=True, default="")  # empty for standalone runs
+    # STANDALONE: the saved validation configuration (keys, column pairs, rules); None until saved
+    comparison: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(48), default="RUN_CREATED", index=True)
     exception_state: Mapped[str | None] = mapped_column(String(48), nullable=True)
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -118,7 +122,7 @@ class Dataset(Base):
     run_id: Mapped[str] = mapped_column(ForeignKey("qa_runs.id", ondelete="CASCADE"), index=True)
     # SOURCE | TARGET | ACTUAL_EXPECTED | PREVIEW
     role: Mapped[str] = mapped_column(String(32), index=True)
-    track: Mapped[str] = mapped_column(String(16), default="ACTUAL")  # ACTUAL (legacy runs may hold SYNTHETIC)
+    track: Mapped[str] = mapped_column(String(16), default="ACTUAL")
     alias: Mapped[str] = mapped_column(String(64))  # SQL table name / python sources key
     label: Mapped[str] = mapped_column(String(200), default="")
     filename: Mapped[str] = mapped_column(String(255), default="")
@@ -127,6 +131,8 @@ class Dataset(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     original_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_uri: Mapped[str | None] = mapped_column(Text, nullable=True)  # Azure Blob / ADLS path it was read from
+    # how the file was read: delimiter, header, original column names, duplicate / blank column names
+    parse_info: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     parquet_path: Mapped[str] = mapped_column(Text)
     fingerprint: Mapped[str] = mapped_column(String(80))
     schema_fingerprint: Mapped[str] = mapped_column(String(80), default="")
@@ -232,6 +238,7 @@ class TestCase(Base):
     preconditions: Mapped[str] = mapped_column(Text, default="")
     steps: Mapped[list] = mapped_column(JSON, default=list)
     expected_result: Mapped[str] = mapped_column(Text, default="")
+    acceptance: Mapped[str] = mapped_column(Text, default="")  # measurable acceptance criterion of this test case
     validation: Mapped[dict] = mapped_column(JSON, default=dict)  # deterministic check spec
     ac_ids: Mapped[list] = mapped_column(JSON, default=list)
     requirement_ids: Mapped[list] = mapped_column(JSON, default=list)
@@ -272,6 +279,7 @@ class Execution(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("EXE"))
     run_id: Mapped[str] = mapped_column(ForeignKey("qa_runs.id", ondelete="CASCADE"), index=True)
     track: Mapped[str] = mapped_column(String(16), default="ACTUAL")  # ACTUAL
+    mode: Mapped[str] = mapped_column(String(16), default="JIRA")  # JIRA | STANDALONE (copied from the run)
     status: Mapped[str] = mapped_column(String(24))  # QUEUED | RUNNING | COMPLETED | PARTIAL_SUCCESS | FAILED | INTERRUPTED | CANCELLED
     idempotency_key: Mapped[str] = mapped_column(String(80), index=True)
     transformation_version_id: Mapped[str | None] = mapped_column(String(32), nullable=True)

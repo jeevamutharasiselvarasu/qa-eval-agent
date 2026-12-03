@@ -4,13 +4,22 @@ import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
 import { Badge, Card, Stat, useLoad } from '../../components/ui.jsx'
 import { TypeBadge } from './TestCases.jsx'
+import { isStandalone } from './flow.js'
 
 export default function Overview() {
   const { run, runId } = useRun()
   const [pack] = useLoad(() => api.get(`/runs/${runId}/test-pack`), [runId, run.updated_at])
   const c = run.counts
   const trOk = run.approvals.TRANSFORMATION?.status === 'APPROVED'
-  const steps = [
+  const sa = isStandalone(run)
+  const st = run.standalone || {}
+  const steps = sa ? [
+    { label: '1. Configure the validation (key, column pairs, checks and rules)', tab: 'configure',
+      done: !!st.configured && !!st.built && !st.stale && !(st.config_problems || []).length,
+      warn: (st.config_problems || []).length ? 'The saved configuration no longer fits the uploaded files' : st.stale ? 'The test pack is out of date: save the configuration again' : '' },
+    { label: '2. Choose and run the test cases', tab: 'tests', done: c.executions > 0 },
+    { label: '3. Check the results and download the report', tab: 'results', done: c.reports > 0 },
+  ] : [
     { label: '1. Complete the requirements (how each target column is built)', tab: 'requirements', done: run.requirements_ready && !!run.transformation_version,
       warn: c.open_items > 0 ? `${c.open_items} item(s) need your input. The SQL is generated automatically once they are done.` : '' },
     { label: '2. Review and approve the generated SQL', tab: 'studio', done: trOk },
@@ -30,18 +39,24 @@ export default function Overview() {
             </div>
           ))}
         </div>
-        <div className="tiny muted mt">The requirements are read from Jira automatically. When they are complete, the SQL and the test cases are generated for you.</div>
+        <div className="tiny muted mt">{sa
+          ? 'Standalone validation: the target file is compared directly with the source files. No Jira ticket, requirements or transformation logic are used.'
+          : 'The requirements are read from Jira automatically. When they are complete, the SQL and the test cases are generated for you.'}</div>
       </Card>
       <div className="col">
-        <div className="grid g3">
+        {sa ? <div className="grid g3">
+          <Stat label="Source files" value={c.sources} />
+          <Stat label="Target files" value={c.targets} />
+          <Stat label="Test cases" value={c.test_cases} />
+        </div> : <div className="grid g3">
           <Stat label="Need your input" value={c.open_items} color={c.open_items ? '#9a5b05' : undefined} />
           <Stat label="Open questions" value={c.open_gaps} color={c.open_gaps ? '#9a5b05' : undefined} />
           <Stat label="Target columns" value={c.target_columns} />
-        </div>
+        </div>}
         {pack && <Card title="Test pack">
-          <div className="row wrap gap-l">{['POSITIVE', 'NEGATIVE', 'EDGE', 'GENERAL'].map(k => <span key={k} className="row gap-s"><TypeBadge t={k} /><b>{pack.by_type[k]}</b></span>)}</div>
+          <div className="row wrap gap-l">{(sa ? ['POSITIVE', 'NEGATIVE'] : ['POSITIVE', 'NEGATIVE', 'EDGE', 'GENERAL']).map(k => <span key={k} className="row gap-s"><TypeBadge t={k} /><b>{pack.by_type[k]}</b></span>)}</div>
           <div className="small mt">{pack.test_cases} test cases · {pack.selected} selected to run</div>
-          <div className="row gap-s mt small">Transformation <Badge s={pack.transformation} /> · Test pack <Badge s={pack.pack_approved ? 'APPROVED' : pack.stale ? 'STALE' : 'PENDING'} /></div>
+          {!sa && <div className="row gap-s mt small">Transformation <Badge s={pack.transformation} /> · Test pack <Badge s={pack.pack_approved ? 'APPROVED' : pack.stale ? 'STALE' : 'PENDING'} /></div>}
         </Card>}
       </div>
     </div>

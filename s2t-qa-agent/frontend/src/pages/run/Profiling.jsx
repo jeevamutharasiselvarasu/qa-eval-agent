@@ -6,7 +6,7 @@ import { Badge, Btn, Card, DataTable, Empty, Loading, Modal, useAction, useLoad,
 import BlobPath, { StoragePath } from '../../components/BlobPath.jsx'
 
 export default function Profiling() {
-  const { runId, reload: reloadRun } = useRun()
+  const { runId, run, reload: reloadRun } = useRun()
   const [profiles, reload] = useLoad(() => api.get(`/runs/${runId}/profiles`), [runId])
   const [preview, setPreview] = useState(null)
   const [fromStorage, setFromStorage] = useState(null) // 'sources' | 'target' | null
@@ -33,7 +33,8 @@ export default function Profiling() {
 
   return (
     <div className="col">
-      <Card title="Data files" sub="The uploaded source and target files. Originals are stored read-only with content fingerprints. Changing the files re-checks the requirements and, when they are complete, regenerates the SQL."
+      <Card title="Data files" sub={run?.mode === 'STANDALONE' ? 'The uploaded source and target files. Originals are stored read-only with content fingerprints. Changing a file re-checks the saved configuration and rebuilds the test pack.'
+          : 'The uploaded source and target files. Originals are stored read-only with content fingerprints. Changing the files re-checks the requirements and, when they are complete, regenerates the SQL.'}
         actions={<>
           <Btn icon={Upload} onClick={() => srcRef.current.click()} busy={busy === 'up'}>Add source</Btn>
           <Btn icon={Upload} onClick={() => tgtRef.current.click()}>Replace target</Btn>

@@ -18,14 +18,14 @@ from ...models import (
 )
 from ...services import runs as run_svc
 from ...services import target_spec
-from ..deps import DB, Analyst, Viewer, after_change, get_run, row, wf
+from ..deps import DB, Analyst, Viewer, after_change, jira_run, row, wf
 
 router = APIRouter()
 
 
 @router.post("/runs/{run_id}/jira/retrieve")
 def jira_retrieve(run_id: str, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "Jira requirements")
     try:
         issue = run_svc.retrieve_jira(db, run, p.user)
     except run_svc.WorkflowError as e:
@@ -38,14 +38,14 @@ def jira_retrieve(run_id: str, db: DB, p: Analyst):
 
 @router.get("/runs/{run_id}/jira")
 def jira_get(run_id: str, db: DB, p: Viewer):
-    get_run(db, run_id, p)
+    jira_run(db, run_id, p, "Jira requirements")
     i = db.scalars(select(JiraIssue).where(JiraIssue.run_id == run_id)).first()
     return row(i) if i else None
 
 
 @router.get("/runs/{run_id}/requirements")
 def requirements(run_id: str, db: DB, p: Viewer):
-    get_run(db, run_id, p)
+    jira_run(db, run_id, p, "Jira requirements")
     i = db.scalars(select(JiraIssue).where(JiraIssue.run_id == run_id)).first()
     return {
         "requirements": [row(r) for r in db.scalars(select(Requirement).where(Requirement.run_id == run_id).order_by(Requirement.id))],
@@ -63,7 +63,7 @@ class ReqPatch(BaseModel):
 
 @router.patch("/runs/{run_id}/requirements/{req_id}")
 def patch_requirement(run_id: str, req_id: str, body: ReqPatch, db: DB, p: Analyst):
-    get_run(db, run_id, p)
+    jira_run(db, run_id, p, "Jira requirements")
     r = db.get(Requirement, {"id": req_id, "run_id": run_id})
     if not r:
         raise HTTPException(404, "Requirement not found")
@@ -92,7 +92,7 @@ class Clarification(BaseModel):
 
 @router.post("/runs/{run_id}/requirements/clarifications")
 def clarify(run_id: str, body: Clarification, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "Jira requirements")
     g = db.get(RequirementGap, {"id": body.gap_id, "run_id": run_id})
     if not g:
         raise HTTPException(404, "Gap not found")
@@ -109,7 +109,7 @@ def clarify(run_id: str, body: Clarification, db: DB, p: Analyst):
 
 @router.get("/runs/{run_id}/target-spec")
 def target_spec_get(run_id: str, db: DB, p: Viewer):
-    return target_spec.build_spec(db, get_run(db, run_id, p))
+    return target_spec.build_spec(db, jira_run(db, run_id, p, "Jira requirements"))
 
 
 class GapResolution(BaseModel):
@@ -125,7 +125,7 @@ class ColumnRuleBody(BaseModel):
 
 @router.put("/runs/{run_id}/target-spec/columns/{target}")
 def target_spec_column(run_id: str, target: str, body: ColumnRuleBody, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "Jira requirements")
     sync = wf(
         target_spec.edit_column, db, run, target, body.expression, p.user, {k: v.model_dump() for k, v in body.resolve.items()}, body.note
     )
@@ -156,7 +156,7 @@ class TableRulesBody(BaseModel):
 
 @router.put("/runs/{run_id}/target-spec/table-rules")
 def target_spec_table(run_id: str, body: TableRulesBody, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "Jira requirements")
     data = body.model_dump()
     data["resolve"] = {k: v.model_dump() for k, v in body.resolve.items()}
     sync = wf(target_spec.edit_table, db, run, data, p.user)
@@ -170,7 +170,7 @@ class AnswerBody(BaseModel):
 
 @router.post("/runs/{run_id}/target-spec/questions/{gap_id}")
 def target_spec_answer(run_id: str, gap_id: str, body: AnswerBody, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "Jira requirements")
     sync = wf(target_spec.answer_question, db, run, gap_id, body.status, body.note, p.user)
     return {"sync": sync, "spec": target_spec.build_spec(db, run)}
 
@@ -182,7 +182,7 @@ class SyncBody(BaseModel):
 @router.post("/runs/{run_id}/target-spec/sync")
 def target_spec_sync(run_id: str, db: DB, p: Analyst, body: SyncBody = SyncBody()):
     """Generate the SQL from the requirements if they are complete (force=True regenerates a hand-edited version)."""
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "Jira requirements")
     target_spec.refresh(db, run, p.user)
     sync = wf(target_spec.sync_sql, db, run, p.user, body.force)
     return {"sync": sync, "spec": target_spec.build_spec(db, run)}

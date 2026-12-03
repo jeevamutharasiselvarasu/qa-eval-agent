@@ -61,7 +61,10 @@ def lit(v: Any) -> str:
 
 
 class ValidationContext:
-    def __init__(self, expected: Path | None, actual: Path | None, sources: dict[str, Path], max_rows: int = 200):
+    def __init__(
+        self, expected: Path | None, actual: Path | None, sources: dict[str, Path], max_rows: int = 200, files: dict | None = None
+    ):
+        self.files = files or {}  # view name -> how its file was read (format, delimiter, header, ...)
         self.con = duckdb.connect(":memory:")
         self.con.execute("SET threads=2")
         self.max_rows = max_rows
@@ -192,7 +195,7 @@ def check_row_count(ctx: ValidationContext, spec: dict) -> CheckOutcome:
         "PASS" if e == a else "FAIL",
         str(e),
         str(a),
-        "Counts match" if e == a else f"Generated expected has {e} rows, uploaded target has {a} (difference {a - e:+d})",
+        "Counts match" if e == a else f"The expected data has {e} records, the target has {a} (difference {a - e:+d})",
         {"expected_count": e, "actual_count": a, "difference": a - e},
     )
 
@@ -325,17 +328,37 @@ def compare_targets(expected: Path, actual: Path, keys: list[str], limit: int = 
                     f'SELECT {keysel} AS business_key, {lit(ec)} AS "column", CAST({ev} AS VARCHAR) AS expected, '
                     f"CAST({av} AS VARCHAR) AS actual, CAST({diff} AS DOUBLE) AS difference {join} WHERE {mismatch}"
                 )
-        rows = []
+        rows, diff_records = [], 0
         if parts:
             _, rows = ctx.rows(f'SELECT * FROM ({" UNION ALL ".join(parts)}) ORDER BY business_key, "column" LIMIT {limit}')
+            diff_records = ctx.one(f"SELECT COUNT(DISTINCT business_key) FROM ({' UNION ALL '.join(parts)})")[0]
         total = sum(c["differences"] for c in per_col)
+        ekl, akl = ", ".join(q(k) for k in ek), ", ".join(q(k) for k in ak)
+        ed, ad = f"(SELECT DISTINCT {ekl} FROM expected)", f"(SELECT DISTINCT {akl} FROM actual)"
+        matched = ctx.one(f"SELECT COUNT(*) FROM {ed} e WHERE EXISTS (SELECT 1 FROM {ad} a WHERE {_key_join(ek, ak)})")[0]
+        missing = ctx.one(f"SELECT COUNT(*) FROM {ed} e WHERE NOT EXISTS (SELECT 1 FROM {ad} a WHERE {_key_join(ek, ak)})")[0]
+        additional = ctx.one(f"SELECT COUNT(*) FROM {ad} a WHERE NOT EXISTS (SELECT 1 FROM {ed} e WHERE {_key_join(ek, ak)})")[0]
+        dup_t = ctx.one(f"SELECT COUNT(*) FROM (SELECT {akl} FROM actual GROUP BY ALL HAVING COUNT(*) > 1)")[0]
+        dup_e = ctx.one(f"SELECT COUNT(*) FROM (SELECT {ekl} FROM expected GROUP BY ALL HAVING COUNT(*) > 1)")[0]
+        dup_rows = ctx.one("SELECT COUNT(*) - (SELECT COUNT(*) FROM (SELECT DISTINCT * FROM actual)) FROM actual")[0]
         return {
             "keys": ek,
             "columns": per_col,
             "differences": rows,
             "total_differences": total,
+            "records_with_differences": diff_records,
             "truncated": total > len(rows),
             "duplicate_keys_excluded": excluded,
+            "records": {
+                "expected": ctx.one("SELECT COUNT(*) FROM expected")[0],
+                "target": ctx.one("SELECT COUNT(*) FROM actual")[0],
+                "matched_keys": matched,
+                "missing_in_target": missing,
+                "additional_in_target": additional,
+                "duplicate_keys_in_target": dup_t,
+                "duplicate_keys_in_expected": dup_e,
+                "duplicate_rows_in_target": int(dup_rows),
+            },
         }
     finally:
         ctx.close()
@@ -346,7 +369,7 @@ def check_column_match(ctx: ValidationContext, spec: dict) -> CheckOutcome:
     ek, ak = _keys(ctx, spec, E), _keys(ctx, spec, "actual")
     ec, ac = ctx.col(E, spec["column"]), ctx.col("actual", spec["column"])
     if not ec:
-        raise CheckError(f"Column {spec['column']} is not produced by the approved transformation")
+        raise CheckError(f"Column {spec['column']} is not in the {_where(E)}")
     if not ac:
         return CheckOutcome(
             "FAIL",
@@ -355,7 +378,8 @@ def check_column_match(ctx: ValidationContext, spec: dict) -> CheckOutcome:
             f"Column {spec['column']} is missing from the uploaded target",
             {"missing_column": True},
         )
-    fam = _family(ctx.cols(E)[ec])
+    fam = {"NUMBER": "numeric", "TEXT": "string", "DATE": "temporal"}.get(str(spec.get("compare") or "AUTO").upper())
+    fam = fam or _family(ctx.cols(E)[ec])  # AUTO: compare the way the expected column is typed
     ekl, akl = ", ".join(q(k) for k in ek), ", ".join(q(k) for k in ak)
     eu = (
         f"(SELECT * FROM {E} WHERE ({ekl}) IN (SELECT ({ekl}) FROM {E} GROUP BY ALL HAVING COUNT(*) = 1))"
@@ -370,18 +394,20 @@ def check_column_match(ctx: ValidationContext, spec: dict) -> CheckOutcome:
     tol = float(spec.get("tolerance") or 0.0)
     ev, av = f"e.{q(ec)}", f"a.{q(ac)}"
     if fam == "numeric":
-        avn = f"TRY_CAST({av} AS DOUBLE)"
+        evn, avn = f"TRY_CAST({ev} AS DOUBLE)", f"TRY_CAST({av} AS DOUBLE)"
+        # equal: both null, both numbers within tolerance, or both non-numeric with the same text
         mismatch = (
-            f"NOT (({ev} IS NULL AND {av} IS NULL) OR ({ev} IS NOT NULL AND {avn} IS NOT NULL AND "
-            f"ABS(CAST({ev} AS DOUBLE) - {avn}) <= {tol} + 1e-9))"
+            f"NOT (({ev} IS NULL AND {av} IS NULL) OR ({evn} IS NOT NULL AND {avn} IS NOT NULL AND ABS({evn} - {avn}) <= {tol} + 1e-9)"
+            f" OR ({evn} IS NULL AND {avn} IS NULL AND {ev} IS NOT NULL AND {av} IS NOT NULL"
+            f" AND TRIM(CAST({ev} AS VARCHAR)) = TRIM(CAST({av} AS VARCHAR))))"
         )
-        diff = f"{avn} - CAST({ev} AS DOUBLE)"
+        diff = f"{avn} - {evn}"
     else:
 
         def norm(x):
             x = f"CAST({x} AS VARCHAR)"
-            if fam == "temporal":
-                x = f"CAST(TRY_CAST({x} AS TIMESTAMP) AS VARCHAR)"
+            if fam == "temporal":  # same instant written differently is equal; text that is not a date compares as text
+                x = f"COALESCE(CAST(TRY_CAST({x} AS TIMESTAMP) AS VARCHAR), {x})"
             if spec.get("trim"):
                 x = f"TRIM({x})"
             if spec.get("case_insensitive"):
@@ -507,6 +533,15 @@ PROPERTY_SQL = {  # property: (violation predicate, what every value must be)
         "whole numbers of 0 or more",
     ),
     "MAX_LENGTH": ("LENGTH({v}) > {a}", "at most {a} characters long"),
+    "NOT_BLANK": ("{c} IS NULL OR TRIM({v}) = ''", "non-null and not blank"),
+}
+TYPES = {  # expected data type -> DuckDB type used for the conversion test
+    "INTEGER": "BIGINT",
+    "DECIMAL": "DOUBLE",
+    "DATE": "DATE",
+    "TIMESTAMP": "TIMESTAMP",
+    "BOOLEAN": "BOOLEAN",
+    "TEXT": "VARCHAR",
 }
 
 
@@ -523,6 +558,34 @@ def check_value_property(ctx: ValidationContext, spec: dict) -> CheckOutcome:
         pred = f"{q(c)} IS NULL" if not spec.get("allow_null") else "FALSE"
         pred = f"({pred}) OR ({q(c)} IS NOT NULL AND {v} NOT IN ({vals}))"
         what = "one of " + ", ".join(str(x) for x in a) + (" (or NULL)" if spec.get("allow_null") else "")
+    elif prop == "CASTABLE":
+        t_ = TYPES.get(str(a).upper())
+        if not t_:
+            raise CheckError(f"Unknown data type {a}; use one of {', '.join(TYPES)}")
+        pred = f"{q(c)} IS NOT NULL AND TRIM({v}) <> '' AND TRY_CAST({q(c)} AS {t_}) IS NULL"
+        if t_ == "BIGINT":  # 12.5 is not an integer even though it casts to 12 or 13
+            d = f"TRY_CAST({v} AS DOUBLE)"
+            pred = f"({pred}) OR ({d} IS NOT NULL AND {d} <> FLOOR({d}))"
+        what = f"valid {str(a).lower()} values"
+    elif prop == "REGEX":
+        pred = f"{q(c)} IS NOT NULL AND NOT regexp_full_match({v}, {lit(str(a))})"
+        what = f"matching the pattern {a}"
+    elif prop == "DATE_FORMAT":
+        pred = f"{q(c)} IS NOT NULL AND TRIM({v}) <> '' AND try_strptime({v}, {lit(str(a))}) IS NULL"
+        what = f"dates written as {a}"
+    elif prop == "RANGE":
+        rng = list(a or []) + [None, None]
+        lo, hi = rng[0], rng[1]
+        num = f"TRY_CAST({q(c)} AS DOUBLE)"
+        parts = []
+        if lo is not None:
+            parts.append(f"{num} < {float(lo)!r}")
+        if hi is not None:
+            parts.append(f"{num} > {float(hi)!r}")
+        parts.append(f"({q(c)} IS NOT NULL AND {num} IS NULL)")
+        pred = " OR ".join(parts)
+        what = "numbers " + (f"from {lo} " if lo is not None else "") + (f"up to {hi}" if hi is not None else "")
+        what = what.strip()
     elif prop in PROPERTY_SQL:
         tmpl, what = PROPERTY_SQL[prop]
         pred = tmpl.format(c=q(c), v=v, a=int(a or 0))
@@ -582,6 +645,10 @@ CHECKS = {
     "DUPLICATE_ROWS": check_duplicate_rows,
     "VALUE_PROPERTY": check_value_property,
     "KEY_SUBSET": check_key_subset,
+    "FILE_CHECK": lambda c, s: check_file(c, s),
+    "SCHEMA_CHECK": lambda c, s: check_schema_aspect(c, s),
+    "AGGREGATE_MATCH": lambda c, s: check_aggregates(c, s),
+    "ROW_RULE": lambda c, s: check_row_rule(c, s),
 }
 
 
@@ -635,3 +702,297 @@ def run_check(ctx: ValidationContext, spec: dict) -> CheckOutcome:
         return fn(ctx, spec)
     except duckdb.Error as e:
         raise CheckError(f"Check execution failed: {str(e).splitlines()[0]}") from e
+
+
+# ------------------------------------------------------------------ file, schema, statistics and row rules
+def _file_label(table: str) -> str:
+    return "target file" if table == "actual" else f"source file {table[4:]}" if table.startswith("src_") else table
+
+
+def check_file(ctx: ValidationContext, spec: dict) -> CheckOutcome:
+    """How the uploaded file was read: readable, not empty, a clean header row, one consistent delimiter."""
+    t = spec.get("table", "actual")
+    info = ctx.files.get(t)
+    if info is None:
+        raise CheckError(f"No file information was recorded for the {_file_label(t)}; upload it again")
+    label, aspect, fmt = _file_label(t), spec["aspect"], info.get("format", "?")
+    if aspect == "readable":
+        ok = bool(info.get("readable")) and info.get("columns", 0) > 0
+        return CheckOutcome(
+            "PASS" if ok else "FAIL",
+            "readable file with at least one column",
+            f"{fmt.upper()}, {info.get('columns', 0)} columns, {info.get('rows', 0)} records, {info.get('size_bytes', 0):,} bytes",
+            f"The {label} was read as {fmt.upper()}" if ok else f"The {label} could not be read",
+            {k: info.get(k) for k in ("format", "columns", "rows", "size_bytes")},
+        )
+    if aspect == "not_empty":
+        n = int(info.get("rows") or 0)
+        return CheckOutcome(
+            "PASS" if n > 0 else "FAIL",
+            "at least 1 record",
+            f"{n} records",
+            f"The {label} has {n} record(s)" if n else f"The {label} has a header but no records",
+            {"rows": n},
+        )
+    if aspect == "header":
+        opts = info.get("options") or {}
+        if info.get("header") is False:
+            return CheckOutcome(
+                "PASS", "column names", "given at upload", f"The {label} has no header row; column names were given at upload", {}
+            )
+        dups, blanks = info.get("duplicate_columns") or [], info.get("blank_columns") or []
+        looks_like_data = info.get("header_detected") is False and not opts.get("header")
+        rows = [{"issue": "DUPLICATE_NAME", "column": d} for d in dups] + [{"issue": "BLANK_NAME", "position": b} for b in blanks]
+        if looks_like_data:
+            rows.append({"issue": "FIRST_ROW_LOOKS_LIKE_DATA", "column": ", ".join((info.get("original_columns") or [])[:8])})
+        ok = not rows
+        problems = []
+        if dups:
+            problems.append(f"duplicate column name(s): {', '.join(dups)}")
+        if blanks:
+            problems.append(f"blank column name(s) at position {', '.join(map(str, blanks))}")
+        if looks_like_data:
+            problems.append("the first row looks like data rather than column names")
+        return CheckOutcome(
+            "PASS" if ok else "FAIL",
+            "unique, non-blank column names",
+            "ok" if ok else "; ".join(problems),
+            f"The {label} has a valid header row" if ok else f"The {label} header has " + "; ".join(problems),
+            {"duplicate_columns": dups, "blank_columns": blanks},
+            ["issue", "column", "position"],
+            rows,
+        )
+    if aspect == "delimiter":
+        if info.get("delimiter") is None:
+            return CheckOutcome("PASS", "", fmt.upper(), f"The {label} is {fmt.upper()}, which has no delimiter", {"format": fmt})
+        d = info["delimiter"]
+        shown = "TAB" if d == "\t" else d
+        want = spec.get("expected_delimiter") or ""
+        bad_rows = int(info.get("inconsistent_rows") or 0)
+        problems = []
+        if want and want != d:
+            problems.append(f"delimiter is '{shown}', expected '{'TAB' if want == chr(9) else want}'")
+        if bad_rows:
+            problems.append(f"{bad_rows} row(s) have a different number of fields than the header")
+        ok = not problems
+        return CheckOutcome(
+            "PASS" if ok else "FAIL",
+            f"delimiter '{'TAB' if want == chr(9) else want}', same field count on every row" if want else "one consistent delimiter",
+            f"'{shown}', {bad_rows} inconsistent row(s)",
+            f"The {label} uses '{shown}' consistently" if ok else f"The {label}: " + "; ".join(problems),
+            {"delimiter": d, "inconsistent_rows": bad_rows},
+        )
+    raise CheckError(f"Unknown file check {aspect}")
+
+
+def check_schema_aspect(ctx: ValidationContext, spec: dict) -> CheckOutcome:
+    """Source vs target structure through the configured column pairs (names may differ between the two)."""
+    aspect = spec["aspect"]
+    pairs = spec.get("pairs") or []  # [{target, source: "alias.COL"}]
+    tcols = ctx.cols("actual")
+    tupper = {c.upper(): c for c in tcols}
+    ign_t = {c.upper() for c in spec.get("ignore_target") or []}
+    ign_s = {c.upper() for c in spec.get("ignore_source") or []}
+    scols: list[str] = []
+    for alias in spec.get("sources") or []:
+        for c in ctx.cols("src_" + alias):
+            ref = f"{alias}.{c}"
+            if ref.upper() not in ign_s:
+                scols.append(ref)
+    if spec.get("combine") == "UNION":  # stacked files share their columns
+        seen, merged = set(), []
+        for ref in scols:
+            if ref.split(".", 1)[1].upper() not in seen:
+                seen.add(ref.split(".", 1)[1].upper())
+                merged.append(ref)
+        scols = merged
+    paired_src = {p["source"].upper() for p in pairs}
+    if spec.get("combine") == "UNION":
+        paired_src = {p["source"].split(".", 1)[1].upper() for p in pairs}
+    paired_tgt = {p["target"].upper() for p in pairs}
+    t_used = [c for c in tcols if c.upper() not in ign_t]
+
+    def out(ok, exp, act, msg_ok, msg_bad, rows, cols, metrics):
+        return CheckOutcome("PASS" if ok else "FAIL", exp, act, msg_ok if ok else msg_bad, metrics, cols, rows)
+
+    if aspect == "missing":
+        key = (lambda r: r.split(".", 1)[1].upper()) if spec.get("combine") == "UNION" else (lambda r: r.upper())
+        unpaired = [r for r in scols if key(r) not in paired_src]
+        absent = [p for p in pairs if p["target"].upper() not in tupper]
+        rows = [{"issue": "SOURCE_COLUMN_WITHOUT_TARGET", "column": r} for r in unpaired] + [
+            {"issue": "CONFIGURED_TARGET_COLUMN_ABSENT", "column": p["target"], "source": p["source"]} for p in absent
+        ]
+        n = len(rows)
+        return out(
+            n == 0,
+            "every source column has a target column",
+            f"{n} missing",
+            "Every source column has a counterpart in the target file",
+            f"{n} source column(s) have no column in the target file: "
+            + ", ".join([r for r in unpaired] + [p["target"] for p in absent])[:400],
+            rows,
+            ["issue", "column", "source"],
+            {"missing": n},
+        )
+    if aspect == "extra":
+        extra = [c for c in t_used if c.upper() not in paired_tgt]
+        return out(
+            not extra,
+            "no unexpected target columns",
+            f"{len(extra)} additional",
+            "Every target column has a counterpart in the source files",
+            f"{len(extra)} target column(s) have no source column: {', '.join(extra)[:400]}",
+            [{"issue": "TARGET_COLUMN_WITHOUT_SOURCE", "column": c} for c in extra],
+            ["issue", "column"],
+            {"additional": len(extra)},
+        )
+    if aspect == "count":
+        ns, nt = len(scols), len(t_used)
+        return out(
+            ns == nt,
+            f"{ns} columns",
+            f"{nt} columns",
+            f"Source and target both have {nt} columns (ignored columns excluded)",
+            f"Source has {ns} column(s), target has {nt} (ignored columns excluded)",
+            [],
+            [],
+            {"source_columns": ns, "target_columns": nt},
+        )
+    if aspect == "names":
+        rows = []
+        for p in pairs:
+            if p["target"] in tcols:
+                continue
+            got = tupper.get(p["target"].upper())
+            rows.append({"column": p["target"], "found": got or "", "issue": "CASE_DIFFERS" if got else "NOT_FOUND"})
+        return out(
+            not rows,
+            "configured column names present exactly",
+            f"{len(rows)} different",
+            f"All {len(pairs)} configured target column names are present exactly as configured",
+            f"{len(rows)} configured column name(s) differ in the target file: "
+            + ", ".join(f"{r['column']} ({'found as ' + r['found'] if r['found'] else 'not found'})" for r in rows)[:400],
+            rows,
+            ["column", "found", "issue"],
+            {"different": len(rows)},
+        )
+    if aspect == "order":
+        src_pos = {r.upper(): i for i, r in enumerate(scols)}
+        if spec.get("combine") == "UNION":
+            src_pos = {r.split(".", 1)[1].upper(): i for i, r in enumerate(scols)}
+        keyf = (lambda p: p["source"].split(".", 1)[1].upper()) if spec.get("combine") == "UNION" else (lambda p: p["source"].upper())
+        present = [p for p in pairs if p["target"].upper() in tupper and keyf(p) in src_pos]
+        want = [tupper[p["target"].upper()] for p in sorted(present, key=lambda p: src_pos[keyf(p)])]
+        have = [c for c in tcols if c.upper() in {w.upper() for w in want}]
+        rows = [{"position": i + 1, "expected": w, "actual": h} for i, (w, h) in enumerate(zip(want, have, strict=False)) if w != h]
+        return out(
+            not rows,
+            ", ".join(want)[:300],
+            ", ".join(have)[:300],
+            "Target columns are in the same order as their source columns",
+            f"{len(rows)} column position(s) differ from the source order",
+            rows,
+            ["position", "expected", "actual"],
+            {"out_of_order": len(rows)},
+        )
+    if aspect == "types":
+        etypes = {k.upper(): v for k, v in (spec.get("expected_types") or {}).items()}
+        fam_of_type = {"INTEGER": "numeric", "DECIMAL": "numeric", "DATE": "temporal", "TIMESTAMP": "temporal", "BOOLEAN": "boolean"}
+        rows = []
+        for p in pairs:
+            tc = tupper.get(p["target"].upper())
+            if not tc:
+                continue
+            alias, col = p["source"].split(".", 1)
+            sc = ctx.col("src_" + alias, col)
+            if not sc:
+                raise CheckError(f"Source column {p['source']} not found")
+            st, tt = ctx.cols("src_" + alias)[sc], tcols[tc]
+            want = etypes.get(p["target"].upper())
+            want_fam = fam_of_type.get(want, "string") if want else _family(st)
+            if want == "TEXT":
+                want_fam = "string"
+            if _family(tt) != want_fam:
+                rows.append({"column": tc, "source": p["source"], "source_type": st, "target_type": tt, "expected": want or _family(st)})
+        return out(
+            not rows,
+            "compatible data types",
+            f"{len(rows)} type difference(s)",
+            f"All {len(pairs)} column pairs have compatible data types",
+            f"{len(rows)} column(s) have a different data type than expected: "
+            + ", ".join(f"{r['column']} ({r['target_type']} vs {r['expected']})" for r in rows)[:400],
+            rows,
+            ["column", "source", "source_type", "target_type", "expected"],
+            {"type_differences": len(rows)},
+        )
+    raise CheckError(f"Unknown schema check {aspect}")
+
+
+def check_aggregates(ctx: ValidationContext, spec: dict) -> CheckOutcome:
+    """Statistical comparison of one column: counts, distinct values and (for numbers) sum, minimum and maximum."""
+    col = spec["column"]
+    ec, ac = ctx.col("expected", col), ctx.col("actual", col)
+    if not ec or not ac:
+        raise CheckError(f"Column {col} is not in both the expected data and the target file")
+    numeric = bool(spec.get("numeric"))
+    tol = float(spec.get("tolerance") or 0.0)
+
+    def stats(t, c):
+        v = q(c)
+        parts = [f"COUNT({v})", f"COUNT(DISTINCT CAST({v} AS VARCHAR))"]
+        if numeric:
+            n = f"TRY_CAST({v} AS DOUBLE)"
+            parts += [f"SUM({n})", f"MIN({n})", f"MAX({n})"]
+        return ctx.one(f"SELECT {', '.join(parts)} FROM {t}")
+
+    names = ["non-null values", "distinct values"] + (["sum", "minimum", "maximum"] if numeric else [])
+    se, sa = stats("expected", ec), stats("actual", ac)
+    rows = []
+    for name, a, b in zip(names, se, sa, strict=True):
+        if a is None and b is None:
+            continue
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)) and name in ("sum", "minimum", "maximum"):
+            allowed = tol * (se[0] or 1 if name == "sum" else 1) + 1e-6 * max(1.0, abs(a))
+            if abs(a - b) <= allowed:
+                continue
+        elif a == b:
+            continue
+        rows.append({"measure": name, "expected": a, "actual": b})
+    shown = "; ".join(f"{n} {_fmt(v)}" for n, v in zip(names, sa, strict=True))
+    return CheckOutcome(
+        "PASS" if not rows else "FAIL",
+        "; ".join(f"{n} {_fmt(v)}" for n, v in zip(names, se, strict=True)),
+        shown,
+        f"{col}: statistics match the source"
+        if not rows
+        else f"{col}: " + ", ".join(f"{r['measure']} {_fmt(r['expected'])} expected, {_fmt(r['actual'])} found" for r in rows),
+        {"measures_differing": len(rows), "numeric": numeric},
+        ["measure", "expected", "actual"],
+        rows,
+    )
+
+
+def _fmt(v) -> str:
+    if isinstance(v, float):
+        return f"{v:,.6g}" if abs(v) < 1e15 else str(v)
+    return str(v)
+
+
+def check_row_rule(ctx: ValidationContext, spec: dict) -> CheckOutcome:
+    """A user-defined condition every record must satisfy (validated as a safe expression when it was saved)."""
+    t = spec.get("table", "actual")
+    cond = spec["condition"]
+    where = f"NOT COALESCE(({cond}), FALSE)"
+    n = ctx.one(f"SELECT COUNT(*) FROM {q(t)} WHERE {where}")[0]
+    total = ctx.one(f"SELECT COUNT(*) FROM {q(t)}")[0]
+    names, rows = ctx.rows(f"SELECT * FROM {q(t)} WHERE {where} LIMIT {ctx.max_rows}")
+    desc = spec.get("description") or cond
+    return CheckOutcome(
+        "PASS" if n == 0 else "FAIL",
+        f"every record satisfies: {cond}",
+        f"{n} violation(s)",
+        f"All {total} records satisfy the rule ({desc})" if n == 0 else f"{n} of {total} records break the rule ({desc})",
+        {"violations": n, "rows": total},
+        names,
+        rows,
+    )

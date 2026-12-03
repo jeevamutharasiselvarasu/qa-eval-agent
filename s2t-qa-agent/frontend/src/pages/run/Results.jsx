@@ -7,10 +7,13 @@ import { Alert, Badge, Btn, Card, Empty, ResultBar, useAction, useLoad } from '.
 import ExecutionMonitor, { ResultModal } from './ExecutionMonitor.jsx'
 import QAReport from './QAReport.jsx'
 import StepNav from './StepNav.jsx'
-import { TypeBadge, useLatestResults } from './TestCases.jsx'
+import { CATEGORIES, TestDetail, TypeBadge, useLatestResults } from './TestCases.jsx'
+import { isStandalone } from './flow.js'
 
 export default function Results() {
-  const { runId, reload: reloadRun } = useRun()
+  const { runId, run, reload: reloadRun } = useRun()
+  const sa = isStandalone(run)
+  const [detail, setDetail] = useState(null)
   const [pack, reloadPack] = useLoad(() => api.get(`/runs/${runId}/test-pack`), [runId])
   const [execs, reloadExecs] = useLoad(() => api.get(`/runs/${runId}/executions`), [runId], 2500)
   const [tick, setTick] = useState(0)
@@ -36,7 +39,7 @@ export default function Results() {
   const allTcs = [...(tcData?.test_cases || [])].sort((x, y) => x.id.localeCompare(y.id, undefined, { numeric: true }))
   const tcs = allTcs.filter(t => t.selected !== false)
   const acs = tcData?.coverage?.acceptance_criteria || []
-  const rowsFor = (id) => tcs.filter(t => id === 'TL' ? t.basis === 'TRANSFORMATION_LOGIC' : id === 'GEN' ? (!t.ac_ids.length && t.basis !== 'TRANSFORMATION_LOGIC') : t.ac_ids.includes(id))
+  const rowsFor = (id) => sa ? tcs.filter(t => t.category === id) : tcs.filter(t => id === 'TL' ? t.basis === 'TRANSFORMATION_LOGIC' : id === 'GEN' ? (!t.ac_ids.length && t.basis !== 'TRANSFORMATION_LOGIC') : t.ac_ids.includes(id))
   const tally = (list) => {
     const c = { PASS: 0, FAIL: 0, BLOCKED: 0, ERROR: 0, SKIPPED: 0 }
     list.forEach(t => { const s = t.state === 'BLOCKED' ? 'BLOCKED' : results[t.id]?.status; if (s && c[s] !== undefined) c[s]++ })
@@ -46,11 +49,14 @@ export default function Results() {
   return (
     <div className="col">
       <StepNav step="results" />
-      <Card title="Run validation" sub="Runs the selected test cases on the uploaded files: the uploaded target is compared with the expected target the approved SQL builds from the uploaded sources. A report covering exactly those tests is created at the end."
-        actions={<Btn className="primary" icon={running ? Loader2 : Play} busy={busy === 'run'} disabled={running || !pack?.pack_approved || pack?.transformation !== 'APPROVED' || !pack?.selected} onClick={runAll}>
+      <Card title="Run validation" sub={sa
+        ? 'Runs the selected test cases on the uploaded files: the target file is compared directly with the source files through the saved configuration. A report covering exactly those tests is created at the end.'
+        : 'Runs the selected test cases on the uploaded files: the uploaded target is compared with the expected target the approved SQL builds from the uploaded sources. A report covering exactly those tests is created at the end.'}
+        actions={<Btn className="primary" icon={running ? Loader2 : Play} busy={busy === 'run'} disabled={running || !pack?.pack_approved || (!sa && pack?.transformation !== 'APPROVED') || !pack?.selected} onClick={runAll}>
           {running ? 'Running…' : `Run selected (${pack?.selected ?? 0})`}</Btn>}>
         {pack && <div className="small mb">{pack.selected} of {pack.test_cases} test cases selected. <Link to={`/runs/${runId}/tests`}>Change the selection</Link></div>}
-        {pack && (!pack.pack_approved || pack.transformation !== 'APPROVED') &&
+        {pack && sa && !pack.pack_approved && <div className="mb"><Alert kind="warn">{(pack.blockers || [])[0] || 'The test pack is not ready'}. <Link to={`/runs/${runId}/configure`}>Go to step 1</Link>.</Alert></div>}
+        {pack && !sa && (!pack.pack_approved || pack.transformation !== 'APPROVED') &&
           <div className="mb"><Alert kind="warn">Both approvals are needed first: transformation <Badge s={pack.transformation} /> and test pack <Badge s={pack.pack_approved ? 'APPROVED' : 'PENDING'} />. Approve the SQL in <Link to={`/runs/${runId}/studio`}>step 2</Link> and the test pack in <Link to={`/runs/${runId}/tests`}>step 3</Link>.</Alert></div>}
         {latest.ACTUAL ? (['QUEUED', 'RUNNING'].includes(latest.ACTUAL.status)
           ? <span className="small row gap-s"><Loader2 size={13} className="spin" />{latest.ACTUAL.progress.done}/{latest.ACTUAL.progress.total} tests</span>
@@ -59,11 +65,12 @@ export default function Results() {
         <label className="row gap-s small mt"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} />Run again even if nothing changed (otherwise the previous identical results are reused)</label>
       </Card>
 
-      <Card title="Results of the selected test cases" sub="Grouped by acceptance criterion, transformation logic and general checks. Click a status to see the evidence and, for failures, the AI analysis." flush>
+      <Card title="Results of the selected test cases" sub={sa ? 'Grouped by category. Click a status to see the evidence and, for failures, the AI analysis; click a test to see its acceptance criteria.'
+        : 'Grouped by acceptance criterion, transformation logic and general checks. Click a status to see the evidence and, for failures, the AI analysis.'} flush>
         {!tcs.length ? <Empty>No test cases selected. <Link to={`/runs/${runId}/tests`}>Choose test cases</Link>.</Empty> : <div className="tw"><table className="t">
           <thead><tr><th>Group</th><th>Summary</th><th>Tests</th></tr></thead>
-          <tbody>{[...acs.map(a => ({ id: a.ac_id, label: a.ac_id, text: a.text })), { id: 'TL', label: 'Transformation logic', text: 'Checks derived from the SQL itself' },
-            { id: 'GEN', label: 'General', text: 'General reconciliation and data quality' }].map(a => {
+          <tbody>{(sa ? CATEGORIES.map(([title, text]) => ({ id: title, label: title, text })) : [...acs.map(a => ({ id: a.ac_id, label: a.ac_id, text: a.text })), { id: 'TL', label: 'Transformation logic', text: 'Checks derived from the SQL itself' },
+            { id: 'GEN', label: 'General', text: 'General reconciliation and data quality' }]).map(a => {
             const list = rowsFor(a.id)
             if (!list.length) return null
             return (
@@ -78,7 +85,7 @@ export default function Results() {
                       <TypeBadge t={t.test_type} />
                       {r ? <button className="btn sm ghost" style={{ padding: 0 }} onClick={() => setOpen({ r, ex: execIds[t.id] })}><Badge s={st} /></button>
                         : st ? <span title={t.blocked_reason}><Badge s={st} /></span> : <span className="tiny muted">not run</span>}
-                      <span>{t.title}</span>
+                      <button className="linklike" onClick={() => setDetail(t)}>{t.title}</button>
                       {t.validation?.scope && <span className="tag-edge" title={`Checked only on the records with ${t.validation.scope.desc}`}>edge case</span>}
                     </div>)
                 })}</td>
@@ -90,6 +97,7 @@ export default function Results() {
       <QAReport refreshKey={tick} />
       <details className="card card-b"><summary className="small"><b>Execution details</b> (executions, logs, retry and cancel)</summary>
         <div className="mt"><ExecutionMonitor compact onFinished={() => setTick(t => t + 1)} /></div></details>
+      {detail && <TestDetail t={detail} onClose={() => setDetail(null)} />}
       {open && <ResultModal r={open.r} exId={open.ex} onClose={() => setOpen(null)} />}
     </div>
   )

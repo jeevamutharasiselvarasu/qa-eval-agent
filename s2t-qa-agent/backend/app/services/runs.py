@@ -29,24 +29,63 @@ class WorkflowError(Exception):
         self.status = status
 
 
-def create_run(db: Session, jira_key: str, actor: str, project: str = "default", name: str = "", settings: dict | None = None) -> QARun:
-    from .jira import validate_key
+MODES = ("JIRA", "STANDALONE")
 
-    key = validate_key(jira_key)
+
+def create_run(
+    db: Session,
+    jira_key: str | None,
+    actor: str,
+    project: str = "default",
+    name: str = "",
+    settings: dict | None = None,
+    mode: str = "JIRA",
+) -> QARun:
+    mode = (mode or "JIRA").upper()
+    if mode not in MODES:
+        raise WorkflowError(f"Unknown validation mode '{mode}'; use JIRA or STANDALONE")
+    if mode == "JIRA":
+        from .jira import validate_key
+
+        if not jira_key:
+            raise WorkflowError("A Jira ticket key is required for Jira-driven validation")
+        key = validate_key(jira_key)
+        default_name = f"{key} S2T validation"
+    else:
+        if jira_key:
+            raise WorkflowError("A standalone run has no Jira ticket; leave the Jira key empty")
+        key = ""
+        if not name.strip():
+            raise WorkflowError("Give the standalone run a name")
+        default_name = name
     run = QARun(
+        mode=mode,
         jira_key=key,
         project=project,
-        name=name or f"{key} S2T validation",
+        name=name or default_name,
         created_by=actor,
         settings={**DEFAULT_SETTINGS, **(settings or {})},
     )
     db.add(run)
     db.flush()
-    audit(db, actor, "RUN_CREATED", run.id, "QA_RUN", run.id, jira_key=key, project=project)
+    audit(db, actor, "RUN_CREATED", run.id, "QA_RUN", run.id, mode=mode, jira_key=key or None, project=project)
     return run
 
 
+def require_mode(run: QARun, mode: str, what: str = "This step") -> None:
+    """Server-side guard: Jira-only work is refused on standalone runs and vice versa (not just hidden in the UI)."""
+    have = run.mode or "JIRA"
+    if have != mode:
+        hint = (
+            "Standalone runs validate the uploaded files without Jira, requirements or transformation logic."
+            if have == "STANDALONE"
+            else "Jira-driven runs are configured through their requirements."
+        )
+        raise WorkflowError(f"{what} is only available for {mode.lower()} runs; run {run.id} is a {have.lower()} run. {hint}", 409)
+
+
 def retrieve_jira(db: Session, run: QARun, actor: str) -> JiraIssue:
+    require_mode(run, "JIRA", "Jira retrieval")
     set_state(db, run, "JIRA_RETRIEVAL_IN_PROGRESS", actor)
     try:
         doc = get_connector().fetch(run.jira_key)
@@ -158,6 +197,7 @@ def upload_dataset(
         schema_fingerprint=schema_fingerprint(parsed.columns),
         row_count=parsed.row_count,
         columns=parsed.columns,
+        parse_info={**(parsed.info or {}), "options": {k: v for k, v in (options or {}).items() if not k.startswith("_")}},
     )
     db.add(ds)
     db.flush()

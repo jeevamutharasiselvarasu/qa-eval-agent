@@ -31,7 +31,7 @@ BG = {"PASS": "#e6f5ec", "FAIL": "#fdecea", "BLOCKED": "#fff3dd", "ERROR": "#f4e
 VERDICT = {
     "PASS": ("Passed", "Every selected test passed.", "PASS"),
     "PASS_WITH_BLOCKED": ("Passed with open items", "No test failed, but some could not be evaluated.", "BLOCKED"),
-    "FAIL": ("Failed", "At least one test found a difference between the target and the requirements.", "FAIL"),
+    "FAIL": ("Failed", "At least one test case found a difference between the target and what it was validated against.", "FAIL"),
     "ERROR": ("Incomplete", "Some tests could not run because of a technical error.", "ERROR"),
     "NO_EXECUTION": ("Not run", "No finished execution was found.", "SKIPPED"),
 }
@@ -86,17 +86,65 @@ LOGO = (
     "<path d='M17 20.5l3 3 5.5-6.5' fill='none' stroke='#fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/>"
     "</svg>"
 )
-SECTIONS = [
-    ("summary", "Summary"),
-    ("criteria", "Acceptance criteria"),
-    ("findings", "Findings"),
-    ("reconciliation", "Reconciliation"),
-    ("differences", "Column differences"),
+CORE = [
+    ("summary", "Execution summary"),
+    ("files", "File validation"),
+    ("schema", "Schema comparison"),
+    ("results", "Test case results"),
+    ("data", "Data comparison"),
     ("analysis", "Failure analysis"),
-    ("results", "All test results"),
-    ("logic", "Transformation"),
-    ("audit", "Approvals and audit"),
+    ("conclusion", "Final QA conclusion"),
 ]
+APPENDIX = {
+    "JIRA": [("logic", "Appendix: transformation"), ("audit", "Appendix: approvals")],
+    "STANDALONE": [("config", "Appendix: validation configuration")],
+}
+SECTIONS = CORE + APPENDIX["JIRA"]
+MODE_LABEL = {"JIRA": "Jira-driven validation", "STANDALONE": "Standalone validation"}
+
+
+def sections(data: dict) -> list[tuple[str, str]]:
+    return CORE + APPENDIX.get(data["summary"].get("validation_mode") or "JIRA", APPENDIX["JIRA"])
+
+
+def config_rows(cfg: dict | None) -> list[dict]:
+    """The saved standalone configuration as readable setting/value rows."""
+    if not cfg:
+        return []
+    rows = [
+        {"setting": "Source files", "value": ", ".join(cfg.get("sources") or []) + f" ({(cfg.get('combine') or 'SINGLE').lower()})"},
+        {"setting": "Key", "value": ", ".join(f"{k['target']} ↔ {k['source']}" for k in cfg.get("keys") or []) or "none"},
+    ]
+    for p in cfg.get("columns") or []:
+        opts = [p.get("compare", "AUTO").lower()]
+        if p.get("tolerance"):
+            opts.append(f"±{p['tolerance']}")
+        if p.get("trim"):
+            opts.append("trimmed")
+        if p.get("case_insensitive"):
+            opts.append("ignoring case")
+        rows.append({"setting": f"Column {p['target']}", "value": f"{p['source']} ({', '.join(opts)})"})
+    if cfg.get("ignore_target") or cfg.get("ignore_source"):
+        rows.append({"setting": "Ignored columns", "value": ", ".join((cfg.get("ignore_target") or []) + (cfg.get("ignore_source") or []))})
+    if cfg.get("expected_types"):
+        rows.append({"setting": "Expected data types", "value": ", ".join(f"{k}: {v.lower()}" for k, v in cfg["expected_types"].items())})
+    if cfg.get("not_null"):
+        rows.append({"setting": "Not-null columns", "value": ", ".join(cfg["not_null"])})
+    if cfg.get("source_filter"):
+        rows.append({"setting": "Source filter", "value": cfg["source_filter"]})
+    on = [k.replace("_", " ") for k, v in (cfg.get("checks") or {}).items() if v]
+    rows.append({"setting": "Checks switched on", "value": ", ".join(on) or "none"})
+    for r in cfg.get("rules") or []:
+        val = r.get("value")
+        val = ", ".join(map(str, val)) if isinstance(val, list) else val
+        rows.append(
+            {
+                "setting": f"Rule {r['id']}",
+                "value": f"{r['kind'].lower()} {r.get('column') or ''} {val or ''}".strip()
+                + (f" ({r['description']})" if r.get("description") else ""),
+            }
+        )
+    return rows
 
 
 def _bar(counts: dict) -> list[dict]:
@@ -121,7 +169,7 @@ def comparison_text(data: dict) -> str:
     keys = ", ".join(cmp_.get("keys") or [])
     compared = cols[0]["compared"] if cols else 0
     text = (
-        f"The expected target was compared with the uploaded target on {compared} record(s) matched by {keys}, "
+        f"The expected data was compared with the target file on {compared} record(s) matched by {keys}, "
         f"across {len(cols)} column(s). Each record and column is listed once: "
         f"{n} difference{'s' if n != 1 else ''} found."
     )
@@ -143,8 +191,30 @@ def html_context(data: dict, generated_at: datetime | None = None) -> dict:
     title, explanation, vst = verdict(data)
     tr = data.get("transformation") or {}
     total = c.get("total", 0)
+    mode = s.get("validation_mode") or "JIRA"
+    secs = sections(data)
+    status_of = {r["test_case_id"]: r["status"] for r in data["test_results"]}
+    dur = s.get("duration_seconds")
     return {
         "data": data,
+        "is_jira": mode == "JIRA",
+        "mode_label": MODE_LABEL.get(mode, mode),
+        "executed": (s.get("execution_date") or "–")[:16].replace("T", " "),
+        "duration": "–" if dur is None else f"{dur:.1f} s",
+        "basis_text": (
+            "The target file was compared with the expected target that the approved SQL builds from the uploaded source files."
+            if mode == "JIRA"
+            else "The target file was compared directly with the uploaded source files through the saved validation configuration "
+            "(no Jira ticket, requirements or transformation logic)."
+        ),
+        "not_evaluable": c.get("SKIPPED", 0) + c.get("BLOCKED", 0) + c.get("NOT_EXECUTED", 0),
+        "sc": data.get("schema_comparison")
+        or {"basis": "", "rows": [], "matched": 0, "missing": [], "additional": [], "type_differences": []},
+        "failures_analysed": [{**f, "status": status_of.get(f["test_case_id"], "FAIL")} for f in data.get("failure_analysis") or []],
+        "config_rows": config_rows(data.get("configuration")),
+        "dc": data.get("data_comparison") or {"status": "NOT_RUN", "message": "Record comparison was not run."},
+        "file_rows": data.get("file_validation") or [],
+        "concl": data.get("conclusion") or {"title": title, "text": explanation},
         "comparison_text": comparison_text(data),
         "comparison_columns": comparison_columns(data),
         "s": s,
@@ -153,7 +223,7 @@ def html_context(data: dict, generated_at: datetime | None = None) -> dict:
         "tr": tr,
         "generated": (generated_at or datetime.now(UTC)).strftime("%d %b %Y, %H:%M UTC"),
         "verdict": {"title": title, "explanation": explanation, "status": vst},
-        "pass_rate": _pct(c.get("PASS", 0), c.get("PASS", 0) + c.get("FAIL", 0)),
+        "pass_rate": _pct(c.get("PASS", 0), c.get("PASS", 0) + c.get("FAIL", 0) + c.get("ERROR", 0)),
         "kpis": [
             {"status": st, "value": c.get(st, 0) if st else total, "label": lbl}
             for st, lbl in [
@@ -182,12 +252,13 @@ def html_context(data: dict, generated_at: datetime | None = None) -> dict:
                 "basis": BASIS.get(r.get("basis") or "", r.get("basis") or ""),
                 "test_type": _s(r.get("test_type")).capitalize(),
                 "scope": ("Only records with " + r["scope"]) if r.get("scope") else "Whole target",
+                "classification": r.get("classification") or _s(r.get("test_type")).capitalize(),
             }
             for r in data["test_results"]
         ],
         "column_rules": [m for m in data["mappings"] if m.get("target_column")],
-        "sections": SECTIONS,
-        "section_no": {k: i + 1 for i, (k, _) in enumerate(SECTIONS)},
+        "sections": secs,
+        "section_no": {k: ("ABCDEFGHIJ"[i] if i < len(CORE) else "") for i, (k, _) in enumerate(secs)},
         "color": COLOR,
         "bg": BG,
         "status_label": STATUS_LABEL,
@@ -223,6 +294,14 @@ WRAP_COLS = {
     "unverified_hypotheses",
     "reason",
     "source_columns",
+    "acceptance",
+    "failure_reason",
+    "failed_validation",
+    "ai_observation",
+    "ai_recommendation",
+    "confirmed_root_cause",
+    "issues",
+    "value",
 }
 
 
@@ -279,9 +358,14 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
     ws["A4"], ws["B4"] = "Result", title
     ws["B4"].fill, ws["B4"].font = XFILL[vst], Font(bold=True, size=13, color=COLOR[vst].lstrip("#").upper())
     ws["A5"], ws["B5"] = "", explanation
+    dur = s.get("duration_seconds")
     meta = [
-        ("Jira ticket", s["jira_ticket"]),
+        ("Validation mode", MODE_LABEL.get(s.get("validation_mode") or "JIRA")),
+        ("Jira ticket", s.get("jira_ticket") or "– (standalone)"),
         ("Run", s["qa_run_id"]),
+        ("Executed", (s.get("execution_date") or "")[:16].replace("T", " ") + (f" ({dur:.1f} s)" if dur is not None else "")),
+        ("Pass percentage", f"{s['pass_percentage']}% of evaluated test cases" if s.get("pass_percentage") is not None else "–"),
+        ("Conclusion", (data.get("conclusion") or {}).get("text", "")),
         ("Generated", (generated_at or datetime.now(UTC)).strftime("%Y-%m-%d %H:%M UTC")),
         ("Executions", ", ".join(s["generated_for_executions"])),
         (
@@ -307,19 +391,35 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
         for cell in row:
             cell.alignment = Alignment(vertical="top", wrap_text=cell.column == 2)
 
+    mode = s.get("validation_mode") or "JIRA"
     _sheet(
         wb,
-        "Acceptance criteria",
-        ac_rows(data),
+        "File validation",
+        data.get("file_validation") or [],
         [
-            ("ac", "AC"),
-            ("text", "Criterion"),
-            ("tests", "Tests"),
-            ("PASS", "Passed"),
-            ("FAIL", "Failed"),
-            ("BLOCKED", "Blocked"),
-            ("SKIPPED", "Not in data"),
-            ("coverage", "Result"),
+            ("role", "Role"),
+            ("file", "File"),
+            ("format", "Format"),
+            ("delimiter", "Delimiter"),
+            ("header", "Header"),
+            ("size_bytes", "Size (bytes)"),
+            ("records", "Records"),
+            ("columns", "Columns"),
+            ("source", "Read from"),
+            ("issues", "Issues"),
+            ("status", "Result"),
+        ],
+    )
+    _sheet(
+        wb,
+        "Schema comparison",
+        (data.get("schema_comparison") or {}).get("rows") or [],
+        [
+            ("target", "Target column"),
+            ("target_type", "Target type"),
+            ("source", "Source column"),
+            ("source_type", "Source type"),
+            ("result", "Result"),
         ],
     )
     _sheet(
@@ -328,24 +428,34 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
         [
             {
                 **r,
-                "basis": BASIS.get(r.get("basis") or "", r.get("basis")),
-                "test_type": _s(r.get("test_type")).capitalize(),
+                "classification": r.get("classification") or _s(r.get("test_type")).capitalize(),
                 "scope": ("Only records with " + r["scope"]) if r.get("scope") else "Whole target",
             }
             for r in data["test_results"]
         ],
         [
-            ("test_case_id", "Test"),
-            ("acceptance_criteria", "AC"),
-            ("basis", "From"),
-            ("test_type", "Type"),
-            ("title", "Test case"),
+            ("test_case_id", "Test case ID"),
+            ("title", "Test scenario"),
+            ("test_category", "Category"),
+            ("classification", "Positive / Negative"),
+            ("acceptance", "Acceptance criteria"),
             ("scope", "Records checked"),
-            ("status", "Result"),
-            ("expected", "Expected"),
-            ("actual", "Found"),
-            ("message", "Details"),
+            ("expected", "Expected result"),
+            ("actual", "Actual result"),
+            ("status", "Status"),
+            ("failure_reason", "Failure reason"),
         ],
+    )
+    dc = data.get("data_comparison") or {}
+    _sheet(
+        wb,
+        "Data comparison",
+        [
+            {"measure": k.replace("_", " ").capitalize(), "value": ", ".join(v) if isinstance(v, list) else v}
+            for k, v in dc.items()
+            if k not in ("status", "message")
+        ],
+        [("measure", "Measure"), ("value", "Value")],
     )
     _sheet(
         wb,
@@ -355,7 +465,7 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
             ("business_key", "Business key"),
             ("column", "Column"),
             ("expected", "Expected"),
-            ("actual", "Uploaded target"),
+            ("actual", "Target"),
             ("difference", "Difference"),
         ],
     )
@@ -367,49 +477,67 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
     )
     _sheet(
         wb,
-        "Reconciliation",
-        [{"measure": k.replace("_", " ").capitalize(), "value": v} for k, v in (data.get("reconciliation") or {}).items()],
-        [("measure", "Measure"), ("value", "Value")],
-    )
-    _sheet(
-        wb,
         "Failure analysis",
-        data["failure_analysis"],
         [
-            ("test_case_id", "Test"),
-            ("category", "Category"),
-            ("suspected_layer", "Suspected layer"),
-            ("confirmed_facts", "Confirmed facts"),
-            ("likely_explanations", "Likely explanations"),
-            ("recommended_checks", "Recommended checks"),
-            ("provider", "Provider"),
+            {**f, "confirmed_root_cause": f.get("confirmed_root_cause") or "Not established by the evidence yet"}
+            for f in data["failure_analysis"]
+        ],
+        [
+            ("failed_validation", "Failed validation"),
+            ("category", "Failure category"),
+            ("severity", "Severity"),
+            ("affected_columns", "Affected columns"),
+            ("affected_records", "Affected records"),
+            ("confirmed_facts", "Facts (deterministic)"),
+            ("ai_observation", "AI observation (advisory)"),
+            ("ai_recommendation", "Recommended action (advisory)"),
+            ("confirmed_root_cause", "Confirmed root cause"),
+            ("provider", "AI provider"),
         ],
     )
-    _sheet(
-        wb,
-        "Column rules",
-        [m for m in data["mappings"] if m.get("target_column")],
-        [
-            ("target_column", "Target column"),
-            ("source_columns", "Source columns"),
-            ("rule", "Rule"),
-            ("type", "Type"),
-            ("provenance", "From"),
-        ],
-    )
-    _sheet(
-        wb,
-        "Approvals",
-        data["audit"]["approvals"],
-        [
-            ("artifact_type", "Item"),
-            ("version", "Version"),
-            ("decision", "Decision"),
-            ("reviewer", "Reviewer"),
-            ("at", "When"),
-            ("reason", "Reason"),
-        ],
-    )
+    if mode == "JIRA":
+        _sheet(
+            wb,
+            "Acceptance criteria",
+            ac_rows(data),
+            [
+                ("ac", "AC"),
+                ("text", "Criterion"),
+                ("tests", "Tests"),
+                ("PASS", "Passed"),
+                ("FAIL", "Failed"),
+                ("BLOCKED", "Blocked"),
+                ("SKIPPED", "Not in data"),
+                ("coverage", "Result"),
+            ],
+        )
+        _sheet(
+            wb,
+            "Column rules",
+            [m for m in data["mappings"] if m.get("target_column")],
+            [
+                ("target_column", "Target column"),
+                ("source_columns", "Source columns"),
+                ("rule", "Rule"),
+                ("type", "Type"),
+                ("provenance", "From"),
+            ],
+        )
+        _sheet(
+            wb,
+            "Approvals",
+            data["audit"]["approvals"],
+            [
+                ("artifact_type", "Item"),
+                ("version", "Version"),
+                ("decision", "Decision"),
+                ("reviewer", "Reviewer"),
+                ("at", "When"),
+                ("reason", "Reason"),
+            ],
+        )
+    else:
+        _sheet(wb, "Configuration", config_rows(data.get("configuration")), [("setting", "Setting"), ("value", "Value")])
     _sheet(wb, "Audit events", data["audit"]["events"])
     for sheet in wb.worksheets:  # printable: fit every sheet to the page width, header row repeated
         sheet.sheet_properties.pageSetUpPr.fitToPage = True

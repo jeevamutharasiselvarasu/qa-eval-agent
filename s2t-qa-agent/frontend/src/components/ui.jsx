@@ -165,8 +165,8 @@ export const RUN_STATE = {
   REQUIREMENTS_ANALYZED: ['Requirements read', 'neutral'], DATASETS_UPLOADED: ['Files uploaded', 'neutral'],
   DATASETS_PROFILED: ['Files checked', 'neutral'], MAPPING_GENERATED: ['Column rules ready', 'neutral'],
   TRANSFORMATION_DESIGNED: ['SQL ready', 'info'], TEST_CASES_GENERATED: ['Test cases ready', 'info'],
-  SYNTHETIC_DATA_GENERATED: ['Test cases ready', 'info'], AWAITING_APPROVAL: ['Awaiting approval', 'warn'], APPROVED: ['Approved', 'info'],
-  ACTUAL_TRANSFORMATION_IN_PROGRESS: ['Running', 'info'], SYNTHETIC_EXECUTION_IN_PROGRESS: ['Running', 'info'],
+  VALIDATION_CONFIGURED: ['Configured', 'info'], AWAITING_APPROVAL: ['Awaiting approval', 'warn'], APPROVED: ['Approved', 'info'],
+  ACTUAL_TRANSFORMATION_IN_PROGRESS: ['Running', 'info'],
   VALIDATION_IN_PROGRESS: ['Running', 'info'], VALIDATION_COMPLETED: ['Validated', 'ok'], FAILURE_ANALYSIS_COMPLETED: ['Validated', 'ok'],
   REPORT_GENERATED: ['Report ready', 'ok'],
   // exception states
@@ -221,4 +221,11 @@ export function PageHeader({ title, description, crumbs, actions, meta, docTitle
 export function Avatar({ name = '' }) {
   const ini = name.split(/[.\s_@-]+/).filter(Boolean).slice(0, 2).map(x => x[0].toUpperCase()).join('') || '?'
   return <span className="avatar" aria-hidden="true">{ini}</span>
+}
+
+/** Which validation mode a run uses (shown in headers and lists). */
+export function ModeBadge({ run }) {
+  return run?.mode === 'STANDALONE'
+    ? <span className="pill mode sa" title="Source and target files only: no Jira, requirements or transformation">Standalone</span>
+    : <span className="pill mode jira" title="Requirements from a Jira ticket">Jira-driven</span>
 }

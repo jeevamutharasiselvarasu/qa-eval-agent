@@ -106,4 +106,26 @@ describe('Test cases', () => {
     setup({ stale: true })
     expect((await screen.findAllByRole('button', { name: /Rebuild test pack/ })).length).toBeGreaterThan(0)
   })
+
+  it('a standalone run groups by category, needs no approval and opens the test details', async () => {
+    api.get.mockImplementation(async (path) => {
+      if (path.endsWith('/test-cases')) return { test_cases: [
+        tc('TC-FILE-01', { ac_ids: [], basis: 'STANDALONE', category: 'File validation', acceptance: 'The target file is read without errors.', steps: ['Read', 'Compare'], preconditions: 'Files uploaded.' }),
+        tc('TC-COL-01', { ac_ids: [], basis: 'STANDALONE', category: 'Column comparison', test_type: 'NEGATIVE', acceptance: '0 records differ.' }),
+      ], coverage: { acceptance_criteria: [] } }
+      if (path.endsWith('/test-pack')) return { built: true, stale: false, pack_approved: true, approval_required: false, blockers: [], test_cases: 2, selected: 2,
+        by_type: { POSITIVE: 1, NEGATIVE: 1 }, by_category: { 'File validation': 1, 'Column comparison': 1 }, artifacts: {} }
+      if (path.endsWith('/executions')) return []
+      return null
+    })
+    renderRunPage(<TestCases />, { run: baseRun({ mode: 'STANDALONE', jira_key: '', standalone: { configured: true, built: true } }) })
+    expect(await screen.findByText('File validation', { selector: '.badge.outline' })).toBeInTheDocument()
+    expect(screen.getByText('Column comparison', { selector: '.badge.outline' })).toBeInTheDocument()
+    expect(screen.queryByText(/Approve test pack/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Run selected (2) and create report' })).toBeEnabled()
+    expect(screen.getByText(/need no approval/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Test TC-FILE-01' }))
+    expect(await screen.findByText('Files uploaded.')).toBeInTheDocument()
+    expect(screen.getAllByText('The target file is read without errors.').length).toBeGreaterThan(1)
+  })
 })

@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { PlusCircle } from 'lucide-react'
 import { api } from '../api.js'
-import { Card, Empty, Legend, Loading, PageHeader, ResultBar, STATUS_COLORS, Stat, StatePill, fmtDate, useLoad } from '../components/ui.jsx'
+import { Card, Empty, Legend, Loading, PageHeader, ResultBar, STATUS_COLORS, Stat, StatePill, fmtDate, useLoad, ModeBadge } from '../components/ui.jsx'
 
 function Trend({ data }) {
   if (!data.length) return <Empty>No executions yet.</Empty>
@@ -64,11 +64,11 @@ export default function Dashboard() {
       <Card title="Recent runs" actions={<Link to="/runs" className="small">All runs →</Link>} flush>
         {d.recent_runs.length ? (
           <div className="tw"><table className="t">
-            <thead><tr><th>Run</th><th>Jira</th><th>State</th><th>Latest results</th><th>Created</th></tr></thead>
+            <thead><tr><th>Run</th><th>Mode</th><th>State</th><th>Latest results</th><th>Created</th></tr></thead>
             <tbody>{d.recent_runs.map(r => (
               <tr key={r.id}>
                 <td><Link to={`/runs/${r.id}`}>{r.name}</Link><div className="tiny muted mono">{r.id}</div></td>
-                <td className="mono">{r.jira_key}</td>
+                <td className="nowrap"><ModeBadge run={r} />{r.jira_key && <div className="tiny mono mt-s">{r.jira_key}</div>}</td>
                 <td><div className="row wrap gap-s"><StatePill state={r.status} />{r.exception_state && <StatePill state={r.exception_state} />}</div></td>
                 <td><ResultBar s={r.latest.ACTUAL?.summary} /></td>
                 <td className="small nowrap">{fmtDate(r.created_at)}</td>

@@ -33,11 +33,15 @@ def basis(db: Session, run: QARun) -> str:
 
 
 def status(db: Session, run: QARun) -> dict:
+    if run.mode == "STANDALONE":
+        from . import standalone
+
+        return standalone.status(db, run)
     st = approval_svc.approval_state(db, run.id)
     v = approval_svc.current_version(db, run.id)
     tcs = list(db.scalars(select(TestCase).where(TestCase.run_id == run.id)))
     built = run.test_pack_basis is not None and bool(tcs)
-    stale = built and (run.test_pack_basis != basis(db, run) or any(t.track != "ACTUAL" for t in tcs))  # legacy synthetic tests
+    stale = built and (run.test_pack_basis != basis(db, run) or any(t.track != "ACTUAL" for t in tcs))  # pre-upgrade test tracks
     by_type = {k: sum(1 for t in tcs if t.test_type == k) for k in ("POSITIVE", "NEGATIVE", "EDGE", "GENERAL")}
     by_basis = {k: sum(1 for t in tcs if t.basis == k) for k in ("ACCEPTANCE_CRITERIA", "TRANSFORMATION_LOGIC", "GENERAL")}
     selected = [t for t in tcs if t.selected is not False]
@@ -87,6 +91,10 @@ def status(db: Session, run: QARun) -> dict:
 
 def build(db: Session, run: QARun, actor: str) -> dict:
     """Generate the SQL from the requirements if none exists yet, then (re)build all test cases."""
+    if run.mode == "STANDALONE":
+        from . import standalone
+
+        return {"notes": [], **standalone.rebuild(db, run, actor)}
     v = approval_svc.current_version(db, run.id)
     notes = []
     if not v:
@@ -113,7 +121,7 @@ def build(db: Session, run: QARun, actor: str) -> dict:
 
 def rebuild_if_built(db: Session, run: QARun, actor: str) -> None:
     """Keep the pack in step with the transformation: called after a new transformation version is saved."""
-    if run.test_pack_basis is None:
+    if run.test_pack_basis is None or run.mode == "STANDALONE":
         return
     try:
         build(db, run, actor)
@@ -122,6 +130,9 @@ def rebuild_if_built(db: Session, run: QARun, actor: str) -> None:
 
 
 def approve(db: Session, run: QARun, actor: str, decision: str, reason: str = "") -> dict:
+    from .runs import require_mode
+
+    require_mode(run, "JIRA", "Test-pack approval")
     s = status(db, run)
     if decision == "APPROVED" and not s["can_approve"]:
         raise ValueError("The test pack cannot be approved yet: " + "; ".join(s["blockers"]))

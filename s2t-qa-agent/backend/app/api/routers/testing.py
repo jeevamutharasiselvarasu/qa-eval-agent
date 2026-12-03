@@ -15,7 +15,7 @@ from ...models import (
 )
 from ...services import approvals as approval_svc
 from ...services import testgen, testpack
-from ..deps import DB, Analyst, Approver, DecisionBody, ExecBody, Viewer, get_run, row, wf
+from ..deps import DB, Analyst, Approver, DecisionBody, ExecBody, Viewer, get_run, jira_run, row, wf
 
 router = APIRouter()
 
@@ -23,6 +23,16 @@ router = APIRouter()
 @router.post("/runs/{run_id}/test-cases/generate")
 def tests_generate(run_id: str, db: DB, p: Analyst):
     run = get_run(db, run_id, p)
+    if run.mode == "STANDALONE":
+        from ...services import standalone
+
+        try:
+            out = [row(t) for t in standalone.generate(db, run, p.user)]
+        except standalone.ConfigError as e:
+            raise HTTPException(400, str(e)) from e
+        db.flush()
+        run.test_pack_basis = standalone.basis(db, run)
+        return out
     out = [row(t) for t in wf(testgen.generate_test_pack, db, run, p.user)]
     db.flush()
     run.test_pack_basis = testpack.basis(db, run)
@@ -113,12 +123,17 @@ def test_pack_status(run_id: str, db: DB, p: Viewer):
 
 @router.post("/runs/{run_id}/test-pack")
 def test_pack_build(run_id: str, db: DB, p: Analyst):
-    return wf(testpack.build, db, get_run(db, run_id, p), p.user)
+    from ...services import standalone
+
+    try:
+        return wf(testpack.build, db, get_run(db, run_id, p), p.user)
+    except standalone.ConfigError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.post("/runs/{run_id}/test-pack/approve")
 def test_pack_approve(run_id: str, body: DecisionBody, db: DB, p: Approver):
-    return wf(testpack.approve, db, get_run(db, run_id, p), p.user, body.decision, body.reason)
+    return wf(testpack.approve, db, jira_run(db, run_id, p, "Test-pack approval"), p.user, body.decision, body.reason)
 
 
 @router.post("/runs/{run_id}/run-validation")
@@ -149,7 +164,7 @@ def approvals_get(run_id: str, db: DB, p: Viewer):
 
 @router.post("/runs/{run_id}/approvals")
 def approvals_post(run_id: str, body: ApprovalBody, db: DB, p: Approver):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "Approvals")
     if body.artifact_type == "TRANSFORMATION":
         v = approval_svc.current_version(db, run_id)
         if body.decision == "APPROVED" and v and not v.validation.get("valid"):

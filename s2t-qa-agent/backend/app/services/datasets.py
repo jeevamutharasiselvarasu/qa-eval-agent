@@ -41,6 +41,38 @@ class ParsedDataset:
     sheet_name: str | None
     row_count: int
     columns: list[dict]
+    info: dict | None = None  # how the file was read (delimiter, header, original / duplicate / blank column names)
+
+
+def _header_facts(names: list) -> dict:
+    """Duplicate and blank names in a raw header row."""
+    clean = [("" if n is None else str(n)).strip() for n in names]
+    seen, dups = set(), []
+    for n in clean:
+        key = n.upper()
+        if n and key in seen and n not in dups:
+            dups.append(n)
+        seen.add(key)
+    return {
+        "original_columns": clean,
+        "duplicate_columns": dups,
+        "blank_columns": [i + 1 for i, n in enumerate(clean) if not n],
+    }
+
+
+def _header_option(opts: dict) -> bool | None:
+    h = str(opts.get("header", "auto")).lower()
+    return True if h in ("yes", "true", "1") else False if h in ("no", "false", "0") else None
+
+
+def _column_names(opts: dict) -> list[str]:
+    raw = opts.get("column_names") or []
+    if isinstance(raw, str):
+        raw = [x for x in raw.replace("\n", ",").split(",")]
+    names = [str(x).strip() for x in raw if str(x).strip()]
+    if len({n.upper() for n in names}) != len(names):
+        raise DatasetError("PARSE_FAILED", "The column names you entered contain duplicates")
+    return names
 
 
 # ------------------------------------------------------------------ parsers
@@ -54,13 +86,26 @@ def _con() -> duckdb.DuckDBPyConnection:
     return c
 
 
-def parse_csv(src: Path, out: Path, opts: dict) -> None:
-    args = ["auto_detect=true", "sample_size=-1", "header=true"]
+def parse_csv(src: Path, out: Path, opts: dict) -> dict:
+    header_opt, names = _header_option(opts), _column_names(opts)
+    header = True if header_opt is None else header_opt  # default: the first row holds the column names
+    args = ["auto_detect=true", "sample_size=-1", f"header={'true' if header else 'false'}"]
     if opts.get("delimiter"):
         args.append(f"delim={_lit(opts['delimiter'])}")
     if opts.get("all_varchar"):
         args.append("all_varchar=true")
+    if names:
+        args.append("names=[" + ", ".join(_lit(n) for n in names) + "]")
     with _con() as c:
+        sniff = None
+        try:
+            sniff = c.execute(
+                f"SELECT Delimiter, HasHeader FROM sniff_csv({_lit(src)}, sample_size=-1"
+                + (f", delim={_lit(opts['delimiter'])}" if opts.get("delimiter") else "")
+                + ")"
+            ).fetchone()
+        except duckdb.Error:
+            pass
         c.execute(f"COPY (SELECT * FROM read_csv({_lit(src)}, {', '.join(args)})) TO {_lit(out)} (FORMAT parquet)")
         cols = [r[0] for r in c.execute(f"DESCRIBE SELECT * FROM read_parquet({_lit(out)})").fetchall()]
     if len(cols) == 1 and not opts.get("delimiter"):
@@ -68,6 +113,34 @@ def parse_csv(src: Path, out: Path, opts: dict) -> None:
         for d in (",", ";", "|", "\t"):
             if d in cols[0]:
                 _raise_ragged(src, d)
+    delim = opts.get("delimiter") or (sniff[0] if sniff else ",")
+    info = {"delimiter": delim, "header": header, "header_detected": bool(sniff[1]) if sniff else None, "column_names_given": bool(names)}
+    info.update(_raw_facts(src, delim, header, len(cols)))
+    return info
+
+
+def _raw_facts(src: Path, delim: str, header: bool, ncols: int) -> dict:
+    """Header names as written in the file, and how many data rows have a different number of fields."""
+    import csv as _csv
+
+    raw_header: list[str] = []
+    bad, rows = 0, 0
+    with open(src, newline="", encoding="utf-8", errors="replace") as f:
+        reader = _csv.reader(f, delimiter=delim if len(delim) == 1 else ",")
+        width = None
+        for i, r in enumerate(reader):
+            if not r or all(not x.strip() for x in r):
+                continue
+            if i == 0 and header:
+                raw_header = r
+                width = len(r)
+                continue
+            width = width or len(r)
+            rows += 1
+            if len(r) != width:
+                bad += 1
+    facts = _header_facts(raw_header) if header else {"original_columns": [], "duplicate_columns": [], "blank_columns": []}
+    return {**facts, "inconsistent_rows": bad, "data_rows_read": rows, "parsed_columns": ncols}
 
 
 def _raise_ragged(src: Path, delim: str) -> None:
@@ -91,17 +164,19 @@ def _raise_ragged(src: Path, delim: str) -> None:
     )
 
 
-def parse_json(src: Path, out: Path, opts: dict) -> None:
+def parse_json(src: Path, out: Path, opts: dict) -> dict:
     with _con() as c:
         c.execute(f"COPY (SELECT * FROM read_json_auto({_lit(src)})) TO {_lit(out)} (FORMAT parquet)")
+    return {"delimiter": None, "header": True, "self_describing": True}
 
 
-def parse_parquet(src: Path, out: Path, opts: dict) -> None:
+def parse_parquet(src: Path, out: Path, opts: dict) -> dict:
     with open(src, "rb") as f:
         if f.read(4) != b"PAR1":
             raise DatasetError("CORRUPTED", "File is not a valid Parquet file")
     with _con() as c:
         c.execute(f"COPY (SELECT * FROM read_parquet({_lit(src)})) TO {_lit(out)} (FORMAT parquet)")
+    return {"delimiter": None, "header": True, "self_describing": True}
 
 
 def parse_xlsx(src: Path, out: Path, opts: dict) -> str:
@@ -119,6 +194,7 @@ def parse_xlsx(src: Path, out: Path, opts: dict) -> str:
     header = next(rows, None)
     if not header or all(h is None for h in header):
         raise DatasetError("EMPTY_FILE", "Sheet has no header row")
+    opts["_xlsx_facts"] = _header_facts(list(header))
     names = []
     for i, h in enumerate(header):
         n = str(h).strip() if h is not None else f"column_{i + 1}"
@@ -196,8 +272,9 @@ def parse_file(src: Path, out: Path, opts: dict | None = None) -> ParsedDataset:
         raise DatasetError("EMPTY_FILE", "File is empty")
     if size > get_settings().max_upload_bytes:
         raise DatasetError("TOO_LARGE", "File exceeds the configured upload limit")
+    opts = dict(opts)
     try:
-        sheet = PARSERS[ext](src, out, opts)
+        got = PARSERS[ext](src, out, opts)
     except DatasetError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -207,7 +284,12 @@ def parse_file(src: Path, out: Path, opts: dict | None = None) -> ParsedDataset:
     cols = [{"name": f.name, "type": str(f.type)} for f in schema]
     if not cols:
         raise DatasetError("EMPTY_FILE", "No columns detected")
-    return ParsedDataset(out, ext, sheet if isinstance(sheet, str) else None, meta.num_rows, cols)
+    sheet = got if isinstance(got, str) else None
+    info = got if isinstance(got, dict) else {"delimiter": None, "header": True, **(opts.get("_xlsx_facts") or {})}
+    info = {"format": ext, "readable": True, "size_bytes": size, "rows": meta.num_rows, "columns": len(cols), **info}
+    if sheet:
+        info["sheet"] = sheet
+    return ParsedDataset(out, ext, sheet, meta.num_rows, cols, info)
 
 
 def schema_fingerprint(columns: list[dict]) -> str:

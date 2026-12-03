@@ -46,6 +46,19 @@ def get_run(db: Session, run_id: str, p: Principal) -> QARun:
     return run
 
 
+def jira_run(db: Session, run_id: str, p: Principal, what: str = "This step") -> QARun:
+    """The run, which must be a Jira-driven run (standalone runs never reach Jira, requirements or the SQL studio)."""
+    run = get_run(db, run_id, p)
+    wf(run_svc.require_mode, run, "JIRA", what)
+    return run
+
+
+def standalone_run(db: Session, run_id: str, p: Principal, what: str = "This step") -> QARun:
+    run = get_run(db, run_id, p)
+    wf(run_svc.require_mode, run, "STANDALONE", what)
+    return run
+
+
 def wf(fn, *a, **kw):
     """Call a service function, turning its business errors into HTTP errors."""
     try:
@@ -61,7 +74,13 @@ def wf(fn, *a, **kw):
 
 
 def after_change(db: Session, run: QARun, actor: str) -> None:
-    """Re-derive the column rules and, when everything is clear, (re)generate the SQL and the test pack."""
+    """Re-derive the column rules and, when everything is clear, (re)generate the SQL and the test pack.
+    Standalone runs have no rules or SQL: their saved configuration is re-checked against the new files instead."""
+    if run.mode == "STANDALONE":
+        from ..services import standalone
+
+        standalone.after_data_change(db, run, actor)
+        return
     target_spec.refresh(db, run, actor)
     target_spec.sync_sql(db, run, actor)
 

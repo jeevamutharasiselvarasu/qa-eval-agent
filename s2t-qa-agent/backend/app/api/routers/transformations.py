@@ -19,7 +19,7 @@ from ...services import studio, target_spec, testpack
 from ...services.transform.contract import TransformationDefinition
 from ...services.transform.engine import validate_definition
 from ...services.transform.visual import VisualSpecError, compile_visual
-from ..deps import DB, Analyst, Approver, DecisionBody, Viewer, get_run, row, wf
+from ..deps import DB, Analyst, Approver, DecisionBody, Viewer, jira_run, row, wf
 
 router = APIRouter()
 
@@ -52,7 +52,7 @@ def _tv(db, run_id, version_id) -> TransformationVersion:
 
 @router.get("/runs/{run_id}/transformations")
 def transformations(run_id: str, db: DB, p: Viewer):
-    get_run(db, run_id, p)
+    jira_run(db, run_id, p, "The SQL / transformation studio")
     t = approval_svc.primary_transformation(db, run_id)
     st = approval_svc.approval_state(db, run_id)["TRANSFORMATION"]
     if not t:
@@ -78,7 +78,7 @@ def transformations(run_id: str, db: DB, p: Viewer):
 
 @router.get("/runs/{run_id}/transformations/schema")
 def transformation_schema(run_id: str, db: DB, p: Viewer):
-    get_run(db, run_id, p)
+    jira_run(db, run_id, p, "The SQL / transformation studio")
     tgt = db.scalars(select(Dataset).where(Dataset.run_id == run_id, Dataset.role == "TARGET")).first()
     return {
         "sources": {a: d.columns for a, d in studio.actual_inputs(db, run_id).items()},
@@ -89,7 +89,7 @@ def transformation_schema(run_id: str, db: DB, p: Viewer):
 
 @router.post("/runs/{run_id}/transformations/generate")
 def transformation_generate(run_id: str, body: GenBody, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "The SQL / transformation studio")
     if not (body.instruction.strip() and approval_svc.current_version(db, run_id)):
         spec = target_spec.build_spec(db, run)
         if not spec["ready"]:
@@ -111,7 +111,7 @@ def transformation_generate(run_id: str, body: GenBody, db: DB, p: Analyst):
 
 @router.post("/runs/{run_id}/transformations")
 def transformation_save(run_id: str, body: SaveBody, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "The SQL / transformation studio")
     v = wf(studio.save_version, db, run.id, body.mode, body.code, body.visual_spec, "USER_WRITTEN", p.user, body.comment)
     from ...core.common import set_state
 
@@ -122,7 +122,7 @@ def transformation_save(run_id: str, body: SaveBody, db: DB, p: Analyst):
 
 @router.post("/runs/{run_id}/transformations/validate")
 def transformation_validate_draft(run_id: str, body: CodeBody, db: DB, p: Viewer):
-    get_run(db, run_id, p)
+    jira_run(db, run_id, p, "The SQL / transformation studio")
     defn = TransformationDefinition(
         "draft",
         run_id,
@@ -136,7 +136,7 @@ def transformation_validate_draft(run_id: str, body: CodeBody, db: DB, p: Viewer
 
 @router.post("/runs/{run_id}/transformations/compile-visual")
 def compile_visual_ep(run_id: str, body: CodeBody, db: DB, p: Viewer):
-    get_run(db, run_id, p)
+    jira_run(db, run_id, p, "The SQL / transformation studio")
     try:
         return {"sql": compile_visual(body.visual_spec or {})}
     except (VisualSpecError, KeyError, TypeError) as e:
@@ -145,7 +145,7 @@ def compile_visual_ep(run_id: str, body: CodeBody, db: DB, p: Viewer):
 
 @router.post("/runs/{run_id}/transformations/{version_id}/validate")
 def transformation_validate(run_id: str, version_id: str, db: DB, p: Viewer):
-    get_run(db, run_id, p)
+    jira_run(db, run_id, p, "The SQL / transformation studio")
     v = _tv(db, run_id, version_id)
     return validate_definition(studio.definition(v, run_id, studio.actual_inputs(db, run_id)))
 
@@ -156,7 +156,7 @@ class PreviewBody(BaseModel):
 
 @router.post("/runs/{run_id}/transformations/{version_id}/preview")
 def transformation_preview(run_id: str, version_id: str, body: PreviewBody, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "The SQL / transformation studio")
     v = _tv(db, run_id, version_id)
     if not v.validation.get("valid"):
         raise HTTPException(400, "This version failed safety/syntax validation and cannot be executed")
@@ -165,7 +165,7 @@ def transformation_preview(run_id: str, version_id: str, body: PreviewBody, db: 
 
 @router.post("/runs/{run_id}/transformations/{version_id}/approve")
 def transformation_approve(run_id: str, version_id: str, body: DecisionBody, db: DB, p: Approver):
-    get_run(db, run_id, p)
+    jira_run(db, run_id, p, "The SQL / transformation studio")
     v = _tv(db, run_id, version_id)
     cur = approval_svc.current_version(db, run_id)
     if cur.id != v.id:
@@ -182,7 +182,7 @@ class RestoreBody(BaseModel):
 
 @router.post("/runs/{run_id}/transformations/restore")
 def transformation_restore(run_id: str, body: RestoreBody, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "The SQL / transformation studio")
     v = wf(studio.restore_version, db, run_id, body.version, p.user)
     testpack.rebuild_if_built(db, run, p.user)
     return row(v)
@@ -190,7 +190,7 @@ def transformation_restore(run_id: str, body: RestoreBody, db: DB, p: Analyst):
 
 @router.post("/runs/{run_id}/transformations/explain")
 def transformation_explain(run_id: str, body: CodeBody, db: DB, p: Viewer):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "The SQL / transformation studio")
     code = body.code
     if body.mode == "VISUAL":
         code = wf(compile_visual, body.visual_spec or {})
@@ -199,5 +199,5 @@ def transformation_explain(run_id: str, body: CodeBody, db: DB, p: Viewer):
 
 @router.post("/runs/{run_id}/transformations/fix")
 def transformation_fix(run_id: str, body: CodeBody, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "The SQL / transformation studio")
     return wf(studio.ai_fix, db, run, body.mode, body.code, body.error)

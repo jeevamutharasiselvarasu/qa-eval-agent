@@ -172,6 +172,44 @@ Exception states (`JIRA_RETRIEVAL_FAILED`, `REQUIREMENT_GAP`, `DATASET_PARSE_FAI
 `MAPPING_REVIEW_REQUIRED`, `APPROVAL_REJECTED`, `TRANSFORMATION_FAILED`, `EXECUTION_FAILED`, `PARTIAL_SUCCESS`,
 `CANCELLED`) are tracked separately so they don't overwrite progress.
 
+### Validation modes (Jira-driven and standalone)
+Every run and every execution stores `mode` = `JIRA` or `STANDALONE` (`qa_runs.mode`, `qa_executions.mode`; existing
+rows are upgraded to `JIRA` automatically). `jira_key` is empty for standalone runs.
+
+```
+Jira mode:        Jira → requirements → column rules → SQL (approved) → test pack (approved) ┐
+Standalone mode:  source + target files → schema analysis → saved configuration → test pack   ┤
+Both:             test cases → execution manager → validation engine → results → AI analysis → report
+```
+* **Enforcement is in the backend.** `deps.jira_run` / `standalone_run` and `runs.require_mode` return 409 for Jira
+  retrieval, requirements, target-column rules, mappings, the SQL studio, test-pack approval and approvals on a
+  standalone run, and for the standalone configuration on a Jira run. Standalone code never imports the Jira
+  connector; an integration test fails if it is called.
+* **Standalone configuration** (`qa_runs.comparison`, `services/standalone.py`): sources and how they combine
+  (single, stacked `UNION`, or `LOOKUP` by key), key pairs (composite allowed), column pairs with compare mode
+  (auto/number/text/date), tolerance, trim and case options, ignored columns, expected data types, not-null columns,
+  optional checks, an optional source filter and user rules. `normalize()` validates everything against the uploaded
+  files; conditions are parsed with sqlglot and checked by the same SQL safety validator as the studio.
+  `suggest()` proposes pairs by name and by data values (and a key that is unique in the source); it is only a
+  proposal until saved.
+* **Expected data without transformation.** At execution, `standalone.build_expected` selects the paired source
+  columns and renames them to their target names (optional user filter, stacked files, or a one-to-one key lookup).
+  It is stored as the execution's expected dataset, so the same engine, comparison and report code apply.
+* **New engine checks** (shared): `FILE_CHECK` (readable, not empty, header, delimiter; from `qa_datasets.parse_info`
+  recorded at upload), `SCHEMA_CHECK` (count, missing, additional, names, order, data types through column pairs),
+  `AGGREGATE_MATCH` (counts, distinct values, sum, min, max), `ROW_RULE` (a validated user condition), and
+  `VALUE_PROPERTY` gains `CASTABLE`, `REGEX`, `RANGE`, `DATE_FORMAT`, `NOT_BLANK`. `COLUMN_MATCH` accepts a compare mode.
+* **Test cases** in both modes carry preconditions, steps, expected result and a measurable acceptance criterion
+  (`qa_test_cases.acceptance`, written by `services/testcase_text.py` from the check itself, so it never adds a rule).
+  Standalone runs need no approval; execution requires a saved configuration and an up-to-date pack instead.
+* **Report** (`report_render.py`, both modes): A execution summary (mode, Jira ticket when any, date and duration,
+  files, totals, pass percentage), B file validation, C schema comparison, D test case results with acceptance
+  criteria, E data comparison (matched, missing, additional, duplicate, column- and record-level mismatches),
+  F failure analysis separating deterministic facts from AI observations and recommendations (a root cause is only
+  "confirmed" when evidence establishes it), G final conclusion decided by the deterministic results. Jira runs add
+  the AC traceability, SQL and approvals; standalone runs add their configuration.
+* Database errors in a request return 503 with a clear message instead of a stack trace.
+
 ### API (selection)
 `POST /api/runs`, `POST /api/runs/{id}/jira/retrieve`, `GET /api/runs/{id}/requirements`,
 `POST /api/runs/{id}/requirements/clarifications`, `POST /api/runs/{id}/datasets/sources|target`, `POST /api/runs/{id}/profile`,
@@ -180,7 +218,9 @@ Exception states (`JIRA_RETRIEVAL_FAILED`, `REQUIREMENT_GAP`, `DATASET_PARSE_FAI
 `GET|PUT /api/settings/jira`, `POST /api/settings/jira/test`, `POST /api/jira/preview`, `POST /api/runs/{id}/approvals`, `POST /api/runs/{id}/execute/actual`,
 `GET /api/executions/{eid}`, `POST /api/executions/{eid}/retry|cancel`, `GET /api/compare?a=&b=`,
 `POST /api/runs/{id}/reports`, `GET /api/reports/{rid}/download/{json|html|xlsx|powerbi}`, `GET /api/runs/{id}/traceability|audit`.
-Interactive docs are at `/docs`.
+Standalone: `POST /api/runs` with `{"mode": "STANDALONE", "name": …}`, `GET|PUT /api/runs/{id}/standalone/config`,
+`GET /api/runs/{id}/standalone/suggestion`, `POST /api/runs/{id}/standalone/schema`; uploads accept `header`
+(`auto|yes|no`) and `column_names`. Interactive docs are at `/docs`.
 
 ---
 
@@ -234,6 +274,12 @@ these defects, which are now fixed and covered by `tests/test_round2_regressions
 
 
 ### Honest limitations to know
+* Standalone mode compares values as they are (after the configured compare mode, trim and case options); it does not
+  derive values, so a target column that is calculated from several source columns cannot be paired. Use Jira mode
+  (or a rule) for derived columns.
+* Standalone `LOOKUP` sources must carry the business key and have one row per key; keys that occur more than once
+  in a lookup source are left unmatched (and the "one row per key" test fails).
+* The suggestion pairs columns by name and by shared values; it is a starting point and must be reviewed.
 * Edge cases are only tested when the uploaded data contains them; otherwise they are SKIPPED. The expected values
   come from the approved reference SQL, so they are only as correct as the requirements it was generated from.
 * A filter on the right side of a LEFT JOIN is placed **before** the join in AI drafts, and this is recorded as an

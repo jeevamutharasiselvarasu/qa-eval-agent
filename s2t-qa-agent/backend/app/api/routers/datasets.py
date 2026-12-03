@@ -23,21 +23,35 @@ from ...models import (
 from ...services import blob
 from ...services import runs as run_svc
 from ...services.datasets import preview_rows
-from ..deps import DB, Analyst, Viewer, after_change, get_run, row, wf
+from ..deps import DB, Analyst, Viewer, after_change, get_run, jira_run, row, wf
 
 router = APIRouter()
 
 
 def _store(db, run, p, tmp: Path, name: str, role: str, label: str, alias: str, opts: dict, source_uri: str | None = None):
     try:
-        return run_svc.upload_dataset(db, run, tmp, name, role, p.user, label, alias, opts, source_uri)
+        ds = run_svc.upload_dataset(db, run, tmp, name, role, p.user, label, alias, opts, source_uri)
     except run_svc.WorkflowError as e:
         tmp.unlink(missing_ok=True)
         db.commit()
         raise HTTPException(e.status, str(e)) from e
+    if run.mode == "STANDALONE":  # keep the saved configuration and rebuild the pack when it still fits the new file
+        db.flush()
+        after_change(db, run, p.user)
+    return ds
 
 
-def _upload(run_id, role, file: UploadFile, label, alias, delimiter, sheet_name, db, p):
+def _opts(delimiter="", sheet_name="", header="", column_names="") -> dict:
+    if header and header not in ("auto", "yes", "no"):
+        raise HTTPException(400, "header must be auto, yes or no")
+    if delimiter and delimiter not in (",", ";", "|", "\t", "\\t") and len(delimiter) != 1:
+        raise HTTPException(400, "The delimiter must be a single character")
+    delimiter = "\t" if delimiter == "\\t" else delimiter
+    raw = {"delimiter": delimiter, "sheet_name": sheet_name, "header": header if header != "auto" else "", "column_names": column_names}
+    return {k: v for k, v in raw.items() if v}
+
+
+def _upload(run_id, role, file: UploadFile, label, alias, opts: dict, db, p):
     run = get_run(db, run_id, p)
     s = get_settings()
     with tempfile.NamedTemporaryFile(delete=False, dir=s.storage_dir) as tmp:
@@ -48,7 +62,6 @@ def _upload(run_id, role, file: UploadFile, label, alias, delimiter, sheet_name,
                 Path(tmp.name).unlink(missing_ok=True)
                 raise HTTPException(413, "File exceeds the configured upload limit")
             tmp.write(chunk)
-    opts = {k: v for k, v in {"delimiter": delimiter, "sheet_name": sheet_name}.items() if v}
     return row(_store(db, run, p, Path(tmp.name), file.filename or "upload", role, label, alias, opts))
 
 
@@ -62,6 +75,8 @@ class BlobDataset(BlobPath):
     alias: str = Field(default="", max_length=64)
     delimiter: str = Field(default="", max_length=4)
     sheet_name: str = Field(default="", max_length=128)
+    header: str = Field(default="", max_length=8)
+    column_names: str = Field(default="", max_length=8000)
 
 
 def _blob_call(fn, *a):
@@ -73,7 +88,7 @@ def _blob_call(fn, *a):
 
 def _from_blob(run_id: str, role: str, body: BlobDataset, db, p):
     run = get_run(db, run_id, p)
-    opts = {k: v for k, v in {"delimiter": body.delimiter, "sheet_name": body.sheet_name}.items() if v}
+    opts = _opts(body.delimiter, body.sheet_name, body.header, body.column_names)
     tmp, name, ref, listing = _blob_call(blob.fetch, body.path, get_settings().storage_dir, opts)
     audit(db, p.user, "DATASET_READ_FROM_STORAGE", run_id, "QA_RUN", run_id, uri=ref.uri, files=len(listing["files"]))
     ds = _store(db, run, p, tmp, name, role, body.label or ref.name, body.alias if role == "SOURCE" else "", opts, ref.uri)
@@ -105,7 +120,7 @@ def reload_from_blob(run_id: str, ds_id: str, db: DB, p: Analyst):
         raise HTTPException(404, "Dataset not found")
     if not d.source_uri:
         raise HTTPException(400, "This dataset was uploaded as a file; upload the new file instead")
-    opts = {"sheet_name": d.sheet_name} if d.sheet_name else {}
+    opts = dict((d.parse_info or {}).get("options") or ({"sheet_name": d.sheet_name} if d.sheet_name else {}))
     tmp, name, ref, listing = _blob_call(blob.fetch, d.source_uri, get_settings().storage_dir, opts)
     if sha256_file(tmp) == d.fingerprint:
         tmp.unlink(missing_ok=True)
@@ -138,8 +153,10 @@ def upload_source(
     alias: str = Form(""),
     delimiter: str = Form(""),
     sheet_name: str = Form(""),
+    header: str = Form(""),
+    column_names: str = Form(""),
 ):
-    return _upload(run_id, "SOURCE", file, label, alias, delimiter, sheet_name, db, p)
+    return _upload(run_id, "SOURCE", file, label, alias, _opts(delimiter, sheet_name, header, column_names), db, p)
 
 
 @router.post("/runs/{run_id}/datasets/target")
@@ -151,8 +168,10 @@ def upload_target(
     label: str = Form(""),
     delimiter: str = Form(""),
     sheet_name: str = Form(""),
+    header: str = Form(""),
+    column_names: str = Form(""),
 ):
-    return _upload(run_id, "TARGET", file, label, "", delimiter, sheet_name, db, p)
+    return _upload(run_id, "TARGET", file, label, "", _opts(delimiter, sheet_name, header, column_names), db, p)
 
 
 @router.get("/runs/{run_id}/datasets")
@@ -256,7 +275,7 @@ def profiles(run_id: str, db: DB, p: Viewer):
 
 @router.post("/runs/{run_id}/mappings/generate")
 def mappings_generate(run_id: str, db: DB, p: Analyst):
-    run = get_run(db, run_id, p)
+    run = jira_run(db, run_id, p, "Mapping generation from requirements")
     return [row(m) for m in wf(run_svc.generate_mappings, db, run, p.user)]
 
 
