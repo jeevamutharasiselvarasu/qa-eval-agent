@@ -1,0 +1,381 @@
+# S2T QA Agent — Source-to-Target QA Validation (Jira-driven or standalone)
+
+This web app validates data pipelines in one of two modes, chosen when you start a run:
+
+* **Jira-driven validation** reads requirements from a Jira ticket, builds the expected target from approved
+  transformation logic (SQL, Python or a visual builder) and tests the uploaded target against it.
+* **Standalone validation** needs no Jira ticket, requirements or transformation logic: it compares the uploaded
+  target file directly with the uploaded source files through a key and column pairs you confirm, plus any rules you add.
+
+Both modes use the same deterministic validation engine (edge cases are checked on the uploaded records; nothing is
+invented) and produce the same report in Excel, HTML (printable to PDF), JSON and Power BI formats.
+
+> This is a working **prototype**, not production software. For how it works internally and what is and isn't
+> implemented, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+Everything runs locally with **Python** and **Node.js**, and no Docker is needed. By default it uses a local SQLite
+database plus built-in sample Jira tickets and an offline AI helper, so **no accounts or credentials are needed** to try it.
+
+---
+
+## 1. Install the prerequisites (once)
+
+| Tool | Version | Download | Check it works |
+|---|---|---|---|
+| Python | **3.11, 3.12 or 3.13** (3.13 recommended) | python.org/downloads | `python --version` (Windows: `py --version`) |
+| Node.js | **22.12 or newer** (LTS; 24 also works) | nodejs.org | `node --version` |
+| VS Code (optional) | any recent | code.visualstudio.com | — |
+
+**Windows:** in the Python installer, tick **"Add python.exe to PATH"**. Python 3.14 may not have ready-made
+packages for every library yet, so stick to 3.11–3.13.
+
+---
+
+## 2. Run it — choose one option
+
+The examples use **port 18080** for the backend. If a port is already in use, see [Change ports](#change-ports).
+
+### Option A — VS Code (easiest)
+
+1. Open VS Code and use **File → Open Folder…** to open the `s2t-qa-agent` folder.
+   Install the recommended **Python** extension if VS Code asks.
+2. Use **Terminal → Run Task… → Setup: install everything**. This is needed only once and takes a few minutes.
+   It creates `backend\.venv` and installs the Python and Node packages.
+   If VS Code asks for a Python interpreter, choose the one in `backend\.venv`.
+3. Open **Run and Debug** (`Ctrl+Shift+D`), choose **Full stack (backend + UI)** and press **F5**.
+4. Open **http://localhost:5173** in your browser.
+
+Stop with the red ⏹ button. Breakpoints in the Python code work while running this way.
+
+### Option B — Command line, two terminals (for development)
+
+**Windows (Command Prompt or PowerShell)**
+
+Terminal 1, the backend:
+```bat
+cd path\to\s2t-qa-agent\backend
+py -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python -m uvicorn app.main:app --port 18080
+```
+
+Terminal 2, the frontend (use the line for your shell):
+```bat
+cd path\to\s2t-qa-agent\frontend
+npm install
+```
+```bat
+:: Command Prompt
+set "API_PORT=18080"
+npm run dev
+```
+```powershell
+# PowerShell
+$env:API_PORT="18080"; npm run dev
+```
+
+**macOS / Linux**
+```bash
+# Terminal 1 – backend
+cd s2t-qa-agent/backend
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m uvicorn app.main:app --port 18080
+
+# Terminal 2 – frontend
+cd s2t-qa-agent/frontend
+npm install
+API_PORT=18080 npm run dev
+```
+
+Open **http://localhost:5173**. Stop each terminal with `Ctrl+C`.
+You only need `venv`, `pip install` and `npm install` the first time.
+
+### Option C — One process, no dev server (for just using the app)
+
+Build the UI once and the backend serves it:
+```bat
+cd frontend
+npm install
+npm run build
+cd ..\backend
+.\.venv\Scripts\python -m uvicorn app.main:app --port 18080
+```
+(On macOS/Linux, use `cd ../backend` and `.venv/bin/python`.) Open **http://localhost:18080**.
+Run `npm run build` again after you change any frontend code.
+
+---
+
+## 3. Try the demo (about 3 minutes)
+
+1. Click **New QA run**. Enter Jira key **`DATA-1234`** (a built-in sample ticket) and click **Check**.
+   Upload `sample_data/customers.csv` and `sample_data/transactions.csv` as sources and
+   `sample_data/customer_master_target.csv` as the target, then click **Create run**. The run opens on step 1.
+
+The run is a straight flow of four numbered steps. Each step has a **Next** button that turns on once the step is
+done. You only go back to change something. The **Data files** and **Audit** tabs are for reference.
+
+**Step 1 · Requirements.** This tab lists every **target column**: which source column(s) it comes from
+   and the rule that builds it. It also shows the **table rules** (business key, join, row filter, value when a record
+   has no match) and any **questions** found in the ticket.
+   * If everything is clear, the SQL query and the test pack are generated straight away.
+   * If something is missing or unclear, a banner lists what needs your input and no SQL is generated yet. In
+     DATA-1234, Jira doesn't say what happens when DISCOUNT is null or when NET_AMOUNT would be negative.
+   * To fix an item, click **Edit** on the column (or on the table rules) and write the rule as a SQL expression,
+     for example `ROUND(SUM(transactions.AMOUNT - COALESCE(transactions.DISCOUNT, 0)), 2)`. Then mark each question as
+     handled by your rule or accept it as a limitation.
+   * **Accept as limitation** lets the SQL be generated, but tests that depend on that question stay BLOCKED.
+   * Once nothing is open, the SQL is generated from the requirements and the test pack is built.
+   * Your edits are kept if you re-retrieve the ticket from Jira.
+   Click **Next: SQL**.
+
+**Step 2 · SQL.** Review the generated query; you can still edit it by hand. Click **Approve SQL** (approval 1), then **Next: Test cases**.
+   The **Visual builder** tab starts from the same definition the SQL was built from. Change something there and
+   switch to **SQL** or **Python**: that draft is replaced with the conversion of your visual changes (a note says
+   so; saved versions are not touched). **Validate** checks safety and syntax and also binds the query to the uploaded
+   files' columns, so a misspelled column is reported with its line before anything runs.
+
+**Step 3 · Test cases.** This step shows the test pack in three groups:
+   * **Acceptance criteria:** one group per criterion, with positive, negative and edge cases.
+   * **Transformation logic:** checks derived from the SQL itself. UPPER/TRIM mean the target must be upper-case
+     with no surrounding spaces, ROUND(x, 2) means at most 2 decimals, COALESCE means never null, and CASE means only
+     the values the CASE can return. A LEFT JOIN must keep every base record, an INNER JOIN must keep only matched
+     records, and GROUP BY means one row per group.
+   * **General:** reconciliation and data-quality checks.
+
+   Every test checks the uploaded target (the developer's output) against the expected target that the approved SQL
+   builds from the uploaded sources. The **Records checked** column shows what each test looks at. Positive cases use
+   the whole target. Negative and edge cases use only the records in the uploaded data that hit that situation, such
+   as no matching transaction, several matches, rows the filter excludes, null, zero or negative inputs, values with
+   more decimals than the result, or unusual text. If the data has no such records, the test is **SKIPPED (not in
+   this data)**, never passed.
+
+   Choose which tests to run with the checkboxes, per test or per group, or with **Select all** and **Select none**.
+   Then click **Approve test pack and run selected** (approval 2 and the run in one step). Approving covers the whole
+   pack. Later you can change the selection and click **Run selected** without approving again. A rebuilt pack keeps
+   your choice.
+
+**Step 4 · Results & report.** Only the selected tests run, and the report covers exactly those tests, stating
+"N of M test cases run". Download it as Excel, HTML, JSON or Power BI. The HTML report opens with a verdict, key
+figures and a contents list; use its **Print / save as PDF** button for a PDF. The Excel workbook has a summary sheet
+and one formatted table per section. The approval history is on the **Audit** tab.
+
+The sample target contains four deliberate errors, and the run should find all of them: C102 net amount −100,
+C105 name not trimmed or upper-cased, C108 missing, and C999 extra.
+
+**Synthetic test data (Jira runs).** At the bottom of step 4, **Synthetic test data → Download files** gives a zip
+with source files that contain every negative and edge case of the test pack (nulls, blanks, odd text, zero /
+negative / very large numbers, date boundaries, duplicate and null keys, unmatched and multiple matches, rows the
+filter excludes, and the values the SQL compares with), plus the target the current SQL produces from them. It also
+has `synthetic_records.csv` (which record covers which case) and `coverage.csv` (per test case, how many records hit
+its edge case). No uploaded record is copied; only short code lists such as a status are reused. Upload the files
+into a new run to exercise every test. Tests that compare the target with the SQL pass; data-rule tests (for example
+a unique key) fail where the SQL does not handle a planted case such as a duplicated source key.
+
+### Try standalone validation (about 2 minutes)
+
+1. Click **New QA run** and choose **Standalone validation**. Give the run a name.
+2. Upload `sample_data/standalone/customers_source.csv` as the (single) source and `sample_data/standalone/customer_dim_target.csv`
+   as the target. The **⚙** button next to a file (and *File options* under the target) sets the delimiter, whether
+   the first row is a header, and column names; by default they are detected. Click **Create standalone run**.
+3. **Step 1 · Configure.** The app suggests a configuration from column names and data values (here it pairs
+   `CUST_ID ↔ CUSTOMER_ID` and `JOINED_ON ↔ JOIN_DATE`, whose names differ). The schema analysis lists **every
+   target column** with the source column it is compared with. Each target column needs a source column (or is
+   ticked *Ignore*); source columns you do not map are simply not used. Review the key, the column pairs (compare as
+   number, text or date; tolerance; trim; ignore case), expected data types, not-null columns, the optional checks
+   and your own simple rules (pattern, range, allowed values, maximum length, date format, not blank, unique). Tick
+   *Ignore* for `LOAD_TS`, which has no source column. Nothing is used until you click **Save configuration**, which
+   also builds the test pack. No approval is needed.
+4. **Step 2 · Test cases.** File, schema, record, column, data-quality, rule and statistics test cases, each
+   positive or negative, with preconditions, steps, expected result and a measurable acceptance criterion (click a
+   test to see them). Click **Run selected and create report**.
+5. **Step 3 · Results & report.** The sample target has deliberate errors and all are found: C009 missing, C011
+   added twice (an additional record and a duplicate key), C003 credit limit 0 instead of empty, C006 credit limit
+   4000 instead of 40000, C005 first name with a trailing space and C008 an invalid e-mail.
+
+**Standalone validation is for files that are not transformed:** one source file and one target file, and every
+target column is compared with one source column as it is. There are no column rules (SQL, Python or visual),
+calculations, source filters, row conditions or combinations of several source files; uploading another source
+file replaces the current one. For transformed data, use a Jira-driven run, where the SQL step builds the expected
+target.
+
+Standalone runs never call Jira, never generate transformation logic and never treat a pattern observed in the
+data as a rule: uniqueness, not-null and value rules are checked only where you configured them. The backend
+refuses Jira-only operations on standalone runs (and standalone configuration on Jira runs), so this does not
+depend on the UI.
+
+**Why edge cases are checked on the uploaded records.** Testing the app's own SQL on generated data would only show
+that the SQL agrees with the requirements it was built from. Edge-case checks on the uploaded records test the
+developer's real output exactly where bugs usually hide. If the developer's pipeline forgets a TRIM, ignores the
+discount or filters after the LEFT JOIN, the matching edge-case tests fail. To cover a situation your sample data
+doesn't contain, add such records to the source extract and the developer's target.
+
+A second sample uses Jira key **`SALES-77`** with the files in `sample_data/sales/`. Upload `order_lines.json`
+(alias `order_lines`) and `products.xlsx` (alias `products`) as sources and `daily_sales.csv` as the target.
+
+---
+
+## 4. Connect your Jira (Settings page)
+
+Open **Settings** in the left menu (admin role; in `dev` mode everyone is admin).
+
+1. Choose **Jira Cloud (API)** and enter your site URL (e.g. `https://yourcompany.atlassian.net`), your Atlassian
+   e-mail address and an **API token**. Create the token at id.atlassian.com → Security → API tokens.
+2. Click **Test connection**. The app calls `/rest/api/3/myself` and shows the account it connected as.
+3. Click **Save**. From then on, new runs read the ticket directly from Jira, and **Check ticket** on *New QA run*
+   previews it first.
+
+The token is **encrypted** (Fernet) in the app database and never sent back to the browser. The encryption key comes
+from `QA_SECRET_KEY`, or else is generated once in `<storage dir>/.secret.key`. Keep that file, because without it a
+saved token can't be decrypted and must be re-entered. Only `https` site URLs are accepted. Switch back to
+**Sample tickets** at any time. Settings saved here take priority over the `JIRA_*` values in `.env`.
+
+---
+
+## 4b. Read data from Azure Blob Storage / ADLS Gen2
+
+Sources and the target can also come straight from Azure storage instead of an upload. On **New QA run**, switch a
+dataset to **Azure storage path**, paste the path, click **Check** (it lists what is there without reading the data),
+then **Add source** / **Use as target**. On a run's **Data files** tab, **From Azure storage** adds a source or replaces
+the target, and the cloud button on a row **reads it again from storage** (nothing changes if the data is the same;
+if the new data can't be read, the previous version is kept).
+
+Accepted paths:
+```
+https://<account>.blob.core.windows.net/<container>/<folder>/<file>.csv
+https://<account>.dfs.core.windows.net/<filesystem>/<folder>/<file>.parquet
+abfss://<container>@<account>.dfs.core.windows.net/<folder>/
+```
+A path can be **one file** (CSV, TXT/TSV, XLSX, JSON, Parquet) or a **folder of part files of one type**, such as
+Spark/Databricks output: the parts are read as one table, and marker files like `_SUCCESS` are ignored.
+
+**Sign-in: this machine's Azure identity.** The app never asks for keys or SAS tokens (a path with `?sig=…` is
+refused). It uses whatever identity the backend runs with, in this order: `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` /
+`AZURE_CLIENT_SECRET` environment variables (service principal), workload or managed identity (on an Azure VM, App
+Service or AKS), then the Azure CLI login. On a laptop, the simplest is:
+```bat
+az login
+```
+The identity needs the **Storage Blob Data Reader** role on the storage account or container. To restrict which
+storage accounts can be read, set `QA_BLOB_ALLOWED_ACCOUNTS=account1,account2` in `.env`.
+
+---
+
+## 5. Configuration (optional)
+
+Settings come from a **`.env` file in the project root** (the `s2t-qa-agent` folder), which the backend reads at start-up.
+Without it, the defaults below apply.
+
+Create it from the template:
+```bat
+:: Command Prompt
+copy .env.example .env
+```
+```powershell
+# PowerShell
+Copy-Item .env.example .env
+```
+```bash
+# macOS / Linux
+cp .env.example .env
+```
+
+| Setting | Default | What it does |
+|---|---|---|
+| `JIRA_MODE` | `mock` | Fallback when nothing is saved on the Settings page. `cloud` reads from your Jira Cloud site. Also set `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` (create a token at id.atlassian.com → Security → API tokens). |
+| `LLM_MODE` | `mock` | `openai` uses a real model through any OpenAI-compatible API. Also set `LLM_API_KEY`, and optionally `LLM_BASE_URL` and `LLM_MODEL`. |
+| `LLM_ALLOW_DATA_SAMPLES` | `false` | Keep `false` so record samples are never sent to an external model. |
+| `DATABASE_URL` | *(empty → SQLite)* | Optional PostgreSQL, e.g. `postgresql+psycopg://user:password@localhost:5432/qa_agent`. Create the database first; tables are created automatically. |
+| `QA_SECRET_KEY` | *(auto-generated)* | Fernet key used to encrypt the Jira token saved on the Settings page. Set it to keep the same key across machines. |
+| `QA_STORAGE_DIR` | `backend/var/storage` | Where uploads, generated datasets, evidence and reports are stored. |
+| `QA_BLOB_ALLOWED_ACCOUNTS` | *(empty → any)* | Comma-separated Azure storage accounts that may be read. `QA_BLOB_MAX_FILES` (500) limits files per folder; `QA_MAX_UPLOAD_BYTES` also limits data read from storage. |
+| `QA_ENV` / `QA_AUTH_TOKENS` | `dev` / empty | In `dev` there is no login and everyone is an admin. See `.env.example` for setting up tokens and roles. |
+
+Restart the backend after you change `.env`. Never commit `.env`: it can contain credentials.
+
+### Change ports
+
+| What | Default | How to change |
+|---|---|---|
+| Backend | 18080 in these examples | Use a different `--port` in the uvicorn command. In VS Code, change `s2tqa.apiPort` in `.vscode/settings.json`. |
+| Frontend dev server | 5173 | Set `UI_PORT` (same way as `API_PORT`). In VS Code, change `s2tqa.uiPort`. |
+| Frontend → backend link | 8000 | `API_PORT` must match the backend port. VS Code sets it for you. |
+
+To check whether a port is free on Windows, run `netstat -ano | findstr :18080`. No output means it's free.
+
+---
+
+## 6. Run the tests
+
+**Backend (pytest).** Unit tests cover single functions (checks, SQL analysis, edge-case scoping, report rendering,
+security helpers); integration tests drive the API end to end. Jira and the AI are mocked, so no credentials or
+internet access are needed.
+```bat
+cd backend
+.\.venv\Scripts\python -m pytest -q                      :: everything: 368 passed
+.\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
+.\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
+.\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
+.\.venv\Scripts\ruff check . ^&^& .\.venv\Scripts\ruff format --check .   :: lint and formatting
+```
+(On macOS/Linux, use `.venv/bin/python -m pytest -q`.) In VS Code, you can also use the **Testing** panel (beaker
+icon) or **Run Task… → Run tests**.
+
+**Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
+```bat
+cd frontend
+npm test              :: 53 passed
+npm run coverage      :: coverage report in coverage\index.html
+npm run lint          :: ESLint
+```
+
+To run the suite against PostgreSQL instead of SQLite, point it at an **empty test database**. Its tables are cleared
+between tests.
+```bat
+set "QA_TEST_DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/qa_test"
+.\.venv\Scripts\python -m pytest -q
+```
+
+---
+
+## 7. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `npm install` warns about an unsupported engine, or `vite` fails to start | Install Node.js 22.12 or newer (`node --version`), then delete `frontend\node_modules` and run `npm install` again. |
+| `'Copy-Item' is not recognized…` | You're in Command Prompt. Use `copy .env.example .env` (Copy-Item is PowerShell). |
+| `'py' is not recognized` | Use `python` instead of `py`, or reinstall Python with "Add to PATH" ticked. |
+| `'uvicorn' is not recognized` | Run it through the venv's Python: `.\.venv\Scripts\python -m uvicorn …`. |
+| pip: *No matching distribution* for pandas, numpy or duckdb | Your Python is too old (needs 3.11+) or too new (3.14). Install 3.13 and recreate `.venv`. |
+| pip: *SSL: CERTIFICATE_VERIFY_FAILED* | Usually a company proxy. Add `--cert path\to\company-ca.pem` to the pip command, or ask IT for the pip settings. |
+| *Address already in use* / port error | Pick another port; see [Change ports](#change-ports). |
+| The UI loads but every action fails or the dashboard is empty | The backend isn't running, or `API_PORT` doesn't match the backend port. |
+| PowerShell: *running scripts is disabled* | Use the `.\.venv\Scripts\python …` commands as shown here, which need no activation script. |
+| Want to start over with empty data | Stop the backend and delete `backend\var\storage`. |
+| *ModuleNotFoundError: cryptography* after updating | Re-run `pip install -r requirements.txt` (new dependency). The database upgrades itself on start-up. |
+| Storage: *Could not sign in to Azure with this machine's identity* | Run `az login` in the terminal the backend starts from (then restart it), or set the `AZURE_*` service-principal variables. |
+| Storage: *no read access to container* | Give the identity the **Storage Blob Data Reader** role on the account or container. Role changes can take a few minutes. |
+| Storage: *Could not reach storage account* | The server can't reach `<account>.blob.core.windows.net` (network, firewall or private endpoint). |
+| Settings: *Jira rejected the credentials* | Check the e-mail address and token; the token must belong to that Atlassian account. |
+
+---
+
+## 8. What's in the folder
+
+```
+s2t-qa-agent/
+├── backend/            Python API (FastAPI): Jira, requirements, profiling, mappings, transformation engine,
+│   │                   test generation, validation, execution, reports
+│   ├── app/            application code (api/routers per area, services, templates for the report)
+│   ├── fixtures/jira/  sample Jira tickets used in mock mode (DATA-1234, SALES-77)
+│   ├── tests/          unit/ and integration/ tests (pytest), incl. test_standalone_mode.py
+│   └── requirements.txt
+├── frontend/           React UI (Vite); component tests next to the pages (*.test.jsx)
+├── sample_data/        demo source and target files (standalone/ for the standalone demo)
+├── docs/               ARCHITECTURE.md (design, safety model, status and gaps) and screenshots
+├── .vscode/            ready-made VS Code tasks and run configurations
+└── .env.example        configuration template
+```
+
+**Windows note:** user-written Python transformations run in a restricted sandbox. On Windows, the code checks,
+file and network blocking and the time limit all apply, but **memory and CPU limits are only enforced on Linux** (macOS applies them partially).
