@@ -1,0 +1,11 @@
+CUSTOMER_ID,FIRST_NAME,LAST_NAME,EMAIL,SEGMENT,CREDIT_LIMIT,JOIN_DATE
+C001,Asha,Rao,asha.rao@example.com,RETAIL,5000.00,2024-01-05
+C002,Ravi,Kumar,ravi.kumar@example.com,CORPORATE,25000.00,2024-02-11
+C003,Meera,Iyer,meera.iyer@example.com,RETAIL,,2024-03-02
+C004,John,Mathew,john.mathew@example.com,SME,12000.50,2024-03-18
+C005,Anita,Kapoor,anita.kapoor@example.com,RETAIL,7000.00,2024-04-01
+C006,Vikram,Singh,vikram.singh@example.com,CORPORATE,40000.00,2024-04-22
+C007,Divya,Nair,divya.nair@example.com,,3000.00,2024-05-09
+C008,Karthik,Raj,karthik.raj@example.com,SME,0.00,2024-06-14
+C009,Priya,Das,priya.das@example.com,RETAIL,4500.00,2024-07-01
+C010,Suresh,Babu,suresh.babu@example.com,SME,9800.75,2024-07-30
