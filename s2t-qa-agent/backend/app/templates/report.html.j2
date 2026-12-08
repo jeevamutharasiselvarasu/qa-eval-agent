@@ -77,6 +77,27 @@
   <div class="stats">
     {{ stat(total, 'Total test cases') }}{{ stat(c.PASS | default(0), 'Passed') }}{{ stat(c.FAIL | default(0), 'Failed') }}{{ stat(not_evaluable, 'Skipped / not evaluable') }}
   </div>
+  {%- if vv_rows %}
+  <h3>Validation and verification</h3>
+  <p class="lead">Validation checks that the target data is right; verification checks that the file is built right (its structure).
+    Validation carries more weight in the weighted quality score.</p>
+  {%- if weighted.score is not none %}
+  <div class="stats">{{ stat(weighted.score ~ '%', 'Weighted quality score') }}{% for r in vv_rows %}{{ stat(r.pass_rate, r['class'] ~ ' pass rate (weight ' ~ r.weight ~ ')') }}{% endfor %}</div>
+  <p class="muted">{{ weighted.formula }}{% if weighted.note %}. {{ weighted.note }}{% endif %}</p>
+  {%- endif %}
+  {{ table(vv_rows, [('class', 'Class'), ('weight', 'Weight'), ('meaning', 'What it checks'), ('test_cases', 'Test cases'), ('PASS', 'Passed'), ('FAIL', 'Failed'),
+                     ('not_evaluated', 'Not evaluated'), ('pass_rate', 'Pass rate'), ('executed', 'Executed')], 'No test cases.') }}
+  {%- endif %}
+  {%- if coverage_rows %}
+  <h3>Test coverage</h3>
+  {{ table(coverage_rows, [('measure', 'Coverage'), ('value', '%'), ('detail', 'Detail')], 'No coverage data.') }}
+  {%- if not_covered_by_data %}
+  <h3>Data-validation test cases not covered by the current data</h3>
+  <p class="lead">The uploaded data has no record in these situations, so the test cases cannot be evaluated on it. The synthetic
+    test data (Results step) recreates them.</p>
+  {{ table(not_covered_by_data, [('test_case', 'Test case'), ('title', 'Test scenario'), ('situation', 'Situation')], 'None.') }}
+  {%- endif %}
+  {%- endif %}
   {%- if is_jira %}
   {{ table(s.open_gaps, [('id', 'Open question'), ('status', 'Status'), ('description', 'Description')], 'No open requirement questions.') }}
   {%- endif %}
@@ -103,11 +124,11 @@
   {%- endif %}
   {%- if results %}
   <div class="tw"><table class="results">
-    <thead><tr><th>ID</th><th>Test scenario</th><th>Pos. / Neg.</th><th>Acceptance criteria</th><th>Expected result</th><th>Actual result / reason</th><th>Status</th></tr></thead>
+    <thead><tr><th>ID</th><th>Test scenario</th><th>V&amp;V</th><th>Pos. / Neg.</th><th>Acceptance criteria</th><th>Expected result</th><th>Actual result / reason</th><th>Status</th></tr></thead>
     <tbody>
     {%- for r in results %}
       <tr><td class="test_case_id">{{ r.test_case_id }}</td><td>{{ r.title }}{% if r.test_category %}<div class="muted">{{ r.test_category }}</div>{% endif %}</td>
-        <td>{{ r.classification }}</td><td>{{ r.acceptance }}</td><td>{{ r.expected }}</td>
+        <td>{{ r.vv }}</td><td>{{ r.classification }}</td><td>{{ r.acceptance }}</td><td>{{ r.expected }}</td>
         <td>{{ r.actual }}{% if r.status != 'PASS' and r.message %}<div class="muted">{{ r.message }}</div>{% endif %}</td><td>{{ pill(r.status) }}</td></tr>
     {%- endfor %}
     </tbody>

@@ -67,6 +67,8 @@ export default function Profiling() {
                 <td className="small" style={{ maxWidth: 320, overflowWrap: 'anywhere' }}>{d.filename}{d.sheet_name && <span className="muted"> · {d.sheet_name}</span>}<div className="tiny muted">{(d.size_bytes / 1024).toFixed(1)} KB · {readSummary(d.parse_info || { format: d.file_format })}</div>
                   {headerDoubtful(d.parse_info || {}) && <button className="linklike tiny" style={{ color: 'var(--blocked)' }} onClick={() => { setErr(null); setReading({ d, opts: { ...(d.parse_info?.options || {}) } }) }}>
                     The first row may be data, not column names: check the read options</button>}
+                  {d.parse_info?.inconsistent_rows > 0 && <button className="linklike tiny" style={{ color: 'var(--fail)', display: 'block' }} onClick={() => { setErr(null); setReading({ d, opts: { ...(d.parse_info?.options || {}) } }) }}>
+                    {d.parse_info.inconsistent_rows} row(s) have a different number of fields than the header{d.row_count === 0 ? ', so no record could be read' : ''}: check the delimiter</button>}
                   {d.source_uri && <StoragePath uri={d.source_uri} />}</td>
                 <td className="num">{d.row_count}</td><td className="num">{d.columns.length}</td>
                 <td>{p?.candidate_keys?.length ? p.candidate_keys.map(k => <span className="chip" key={k.join()}>{k.join(' + ')}</span>) : <span className="muted small">none</span>}</td>

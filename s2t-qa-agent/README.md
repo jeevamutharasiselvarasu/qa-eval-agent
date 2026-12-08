@@ -163,14 +163,20 @@ and one formatted table per section. The approval history is on the **Audit** ta
 The sample target contains four deliberate errors, and the run should find all of them: C102 net amount −100,
 C105 name not trimmed or upper-cased, C108 missing, and C999 extra.
 
-**Synthetic test data (Jira runs).** At the bottom of step 4, **Synthetic test data → Download files** gives a zip
-with source files that contain every negative and edge case of the test pack (nulls, blanks, odd text, zero /
-negative / very large numbers, date boundaries, duplicate and null keys, unmatched and multiple matches, rows the
-filter excludes, and the values the SQL compares with), plus the target the current SQL produces from them. It also
-has `synthetic_records.csv` (which record covers which case) and `coverage.csv` (per test case, how many records hit
-its edge case). No uploaded record is copied; only short code lists such as a status are reused. Upload the files
-into a new run to exercise every test. Tests that compare the target with the SQL pass; data-rule tests (for example
-a unique key) fail where the SQL does not handle a planted case such as a duplicated source key.
+**Data coverage and synthetic test data (both modes).** The **Data coverage** card (Test cases and Results steps)
+splits the data-validation test cases into those **covered by the current data** (the uploaded data has at least
+one record in the test's situation) and those **not covered** (for example no negative amount or no null e-mail in
+the files). No run is needed. It shows the **overall coverage** (all test cases: verification test cases check the
+files, so they count as covered) and the data-validation coverage. **Generate synthetic data** builds source and
+target files that recreate the not-covered test cases, with **boundary values** (lowest and highest uploaded values
+and the values just outside them, zero, smallest positive and negative, very large and long values, date limits),
+**negative values** and **error conditions** (nulls, blanks, malformed and unlisted values, duplicate and null keys,
+unmatched records), and shows the overall coverage with them. The zip also has `error_conditions/` files (values
+that break the column types, rows with a wrong number of fields) for the file and data-type checks,
+`synthetic_records.csv` (each planted record and its kind) and `test_case_coverage.csv` (each test case: covered by
+the current data, recreated by the synthetic data, or not covered). No uploaded record is copied. Upload the files
+into a new run to run every test. The Test cases step can also filter covered / not-covered test cases, and the
+report lists the overall coverage and the not-covered test cases.
 
 ### Try standalone validation (about 2 minutes)
 
@@ -215,6 +221,20 @@ that the SQL agrees with the requirements it was built from. Edge-case checks on
 developer's real output exactly where bugs usually hide. If the developer's pipeline forgets a TRIM, ignores the
 discount or filters after the LEFT JOIN, the matching edge-case tests fail. To cover a situation your sample data
 doesn't contain, add such records to the source extract and the developer's target.
+
+**Verification, validation and coverage.** Every test case is either **Verification** (is the target file built
+right? file, schema, record count, keys, duplicates, data types) or **Validation** (is the data right? values,
+missing and extra records, business rules, edge cases, statistics, your rules); edge-case tests are always
+validation. The Test cases and Results steps group the tests this way by default (switch to acceptance-criteria
+groups or categories with *Group by*) and can filter one class. A **Test coverage** panel shows:
+acceptance criteria tested (Jira runs: with a test case, and with a pass/fail result after a run), execution
+coverage (test cases that passed or failed out of all test cases) and edge-case coverage (edge cases that occur
+in the uploaded data), plus the pass rate per class. The report (HTML, Excel *Coverage* sheet, JSON, Power BI)
+contains the same split and percentages. `GET /api/runs/{id}/coverage` returns them.
+Validation carries more weight: the **weighted quality score** is 70% × validation pass rate + 30% × verification
+pass rate by default. Change the weight with **Weights** on the coverage panel (validation 50–100%, verification
+gets the rest; `PUT /api/runs/{id}/vv-weights`). It only affects the score, never the test cases, results or
+approvals. Validation is listed first everywhere.
 
 **Deleting runs.** On **Run history**, delete one run with its bin icon, or tick several runs (or the header box)
 and click **Delete selected**. A confirmation lists the runs first. Deleting removes the run with its uploaded files,
@@ -324,7 +344,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 372 passed
+.\.venv\Scripts\python -m pytest -q                      :: everything: 395 passed
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -336,7 +356,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 61 passed
+npm test              :: 66 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

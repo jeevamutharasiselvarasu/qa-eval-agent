@@ -63,6 +63,8 @@ class QARun(Base):
     jira_key: Mapped[str] = mapped_column(String(64), index=True, default="")  # empty for standalone runs
     # STANDALONE: the saved validation configuration (keys, column pairs, rules); None until saved
     comparison: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # weight of each class in the weighted quality score, e.g. {"VALIDATION": 70, "VERIFICATION": 30}; reporting only
+    vv_weights: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(48), default="RUN_CREATED", index=True)
     exception_state: Mapped[str | None] = mapped_column(String(48), nullable=True)
     settings: Mapped[dict] = mapped_column(JSON, default=dict)

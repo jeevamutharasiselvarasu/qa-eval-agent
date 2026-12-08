@@ -23,6 +23,8 @@ def init_engine(url: str | None = None):
     kwargs: dict = {"future": True, "pool_pre_ping": True}
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
+    if _engine is not None:  # a new engine replaces the old one: close the old one's pooled connections
+        _engine.dispose()
     _engine = create_engine(url, **kwargs)
     if url.startswith("sqlite"):
 

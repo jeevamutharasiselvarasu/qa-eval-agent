@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { RefreshCw, Filter, SlidersHorizontal, ListChecks, Play, CheckCircle2, XCircle } from 'lucide-react'
 import StepNav from './StepNav.jsx'
+import Coverage, { VV, VV_ORDER, VVBadge } from './Coverage.jsx'
+import DataCoverage from './DataCoverage.jsx'
 import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, Empty, Loading, Modal, useAction, useLoad } from '../../components/ui.jsx'
@@ -92,6 +94,10 @@ export default function TestCases() {
   const [results, execIds] = useLatestResults(runId)
   const [type, setType] = useState('ALL')
   const [scopeF, setScopeF] = useState('ALL')
+  const [vvF, setVvF] = useState('ALL')
+  const [dataF, setDataF] = useState('ALL') // ALL | COVERED | NOT_COVERED by the uploaded data
+  const [dcov] = useLoad(() => api.get(`/runs/${runId}/data-coverage`), [runId, data])
+  const [groupBy, setGroupBy] = useState('VV') // VV: Verification / Validation; DEFAULT: acceptance criteria (Jira) or category (standalone)
   const [basis, setBasis] = useState('ALL')
   const [sel, setSel] = useState(null)
   const [openRes, setOpenRes] = useState(null)
@@ -101,10 +107,13 @@ export default function TestCases() {
   useEffect(() => { if (data) setSel(new Set(data.test_cases.filter(t => t.selected !== false).map(t => t.id))) }, [data])
 
   const all = data?.test_cases || []
-  const tcs = all.filter(t => (type === 'ALL' || t.test_type === type) && (scopeF === 'ALL' || (scopeF === 'EDGE' ? !!t.validation?.scope : !t.validation?.scope)) && (basis === 'ALL' || t.basis === basis))
+  const notCovered = new Set((dcov?.not_covered || []).map(i => i.test_case))
+  const dataState = (t) => notCovered.has(t.id) ? 'NOT_COVERED' : 'COVERED'
+  const tcs = all.filter(t => (type === 'ALL' || t.test_type === type) && (scopeF === 'ALL' || (scopeF === 'EDGE' ? !!t.validation?.scope : !t.validation?.scope)) && (basis === 'ALL' || t.basis === basis) && (vvF === 'ALL' || t.vv === vvF) && (dataF === 'ALL' || dataState(t) === dataF))
     .sort((x, y) => x.id.localeCompare(y.id, undefined, { numeric: true }))
   const acs = data?.coverage?.acceptance_criteria || []
-  const groups = sa ? CATEGORIES.map(([title, text]) => ({ key: title, title, text, tests: tcs.filter(t => t.category === title) })) : [
+  const vvGroups = VV_ORDER.map(k => ({ key: k, title: VV[k].label, text: VV[k].text, vv: k, tests: tcs.filter(t => t.vv === k) }))
+  const groups = groupBy === 'VV' ? vvGroups : sa ? CATEGORIES.map(([title, text]) => ({ key: title, title, text, tests: tcs.filter(t => t.category === title) })) : [
     ...acs.map(a => ({ key: a.ac_id, title: a.ac_id, text: a.text, tests: tcs.filter(t => t.ac_ids.includes(a.ac_id)) })),
     { key: 'TL', title: 'Transformation logic', text: 'Derived from the SQL itself: every function, CASE, COALESCE, ROUND, join, filter and GROUP BY it uses.', tests: tcs.filter(t => t.basis === 'TRANSFORMATION_LOGIC') },
     { key: 'GEN', title: 'General', text: 'Reconciliation and data-quality checks that apply to every target.', tests: tcs.filter(t => !t.ac_ids.length && t.basis !== 'TRANSFORMATION_LOGIC') },
@@ -162,8 +171,19 @@ export default function TestCases() {
           <div className="seg">{['ALL', ...types].map(k => <button key={k} className={type === k ? 'on' : ''} onClick={() => setType(k)}>{k === 'ALL' ? 'All types' : TYPE_STYLE[k].label}</button>)}</div>
           {!sa && <div className="seg">{[['ALL', 'All sources'], ...Object.entries(BASIS)].map(([k, l]) => <button key={k} className={basis === k ? 'on' : ''} onClick={() => setBasis(k)}>{l}</button>)}</div>}
           <div className="seg">{[['ALL', 'All records'], ['WHOLE', 'Whole target'], ['EDGE', 'Edge-case records']].map(([k, l]) => <button key={k} className={scopeF === k ? 'on' : ''} onClick={() => setScopeF(k)}>{l}</button>)}</div>
+          <div className="seg" aria-label="Verification or validation">{[['ALL', 'Validation + verification'], ['VALIDATION', 'Validation'], ['VERIFICATION', 'Verification']].map(([k, l]) =>
+            <button key={k} className={vvF === k ? 'on' : ''} onClick={() => setVvF(k)}>{l}{k !== 'ALL' && ` (${all.filter(t => t.vv === k).length})`}</button>)}</div>
         </div>
+        {dcov && <div className="row wrap gap-s mt-s small"><span className="muted">Current data</span>
+          <div className="seg" aria-label="Covered by the current data">{[['ALL', 'All'], ['COVERED', `Covered (${all.length - notCovered.size})`], ['NOT_COVERED', `Not covered (${notCovered.size})`]].map(([k, l]) =>
+            <button key={k} className={dataF === k ? 'on' : ''} onClick={() => setDataF(k)}>{l}</button>)}</div></div>}
+        <div className="row wrap gap-s mt-s small"><span className="muted">Group by</span>
+          <div className="seg">{[['VV', 'Validation / Verification'], ['DEFAULT', sa ? 'Categories' : 'Acceptance criteria groups']].map(([k, l]) =>
+            <button key={k} className={groupBy === k ? 'on' : ''} onClick={() => setGroupBy(k)}>{l}</button>)}</div></div>
       </Card>
+
+      {all.length > 0 && <DataCoverage runId={runId} refreshKey={all.length} canGenerate={meta?.role !== 'viewer'} />}
+      {all.length > 0 && <Coverage runId={runId} canEdit={meta?.role !== 'viewer'} refreshKey={`${data?.test_cases?.length}-${Object.keys(results).length}`} />}
 
       {sel && all.length > 0 && <div className="card card-b selbar">
         <div className="row wrap gap-s">
@@ -205,9 +225,10 @@ export default function TestCases() {
         : <>No test cases yet. Complete the <Link to={`/runs/${runId}/requirements`}>Requirements</Link>; the test pack is built automatically.</>}</Empty></Card> :
         groups.filter(g => g.tests.length).map(g => (
           <Card key={g.key} title={<div className="row top gap-s">{sel && <TriBox ids={g.tests.map(t => t.id)} sel={sel} onChange={choose} />}
-            <span className="badge outline">{g.title}</span><span className="small" style={{ fontWeight: 500 }}>{g.text}</span></div>} flush>
+            {g.vv ? <VVBadge v={g.vv} /> : <span className="badge outline">{g.title}</span>}<span className="small" style={{ fontWeight: 500 }}>{g.text}</span>
+            <span className="tiny muted nowrap">{g.tests.length} test case{g.tests.length === 1 ? '' : 's'}</span></div>} flush>
             <div className="tw"><table className="t">
-              <thead><tr><th style={{ width: 28 }} /><th>ID</th><th>Type</th><th>Test case</th><th>Records checked</th><th>Acceptance criteria</th><th>Last result</th><th /></tr></thead>
+              <thead><tr><th style={{ width: 28 }} /><th>ID</th><th>Type</th>{groupBy !== 'VV' && <th>V&amp;V</th>}<th>Test case</th><th>Records checked</th><th>Acceptance criteria</th><th>Last result</th><th /></tr></thead>
               <tbody>{g.tests.map(t => {
                 const r = results[t.id]
                 const on = sel?.has(t.id)
@@ -216,6 +237,7 @@ export default function TestCases() {
                     <td><input type="checkbox" checked={!!on} onChange={e => choose([t.id], e.target.checked)} aria-label={`Select ${t.id}`} /></td>
                     <td className="mono small nowrap">{t.id}</td>
                     <td><TypeBadge t={t.test_type} /></td>
+                    {groupBy !== 'VV' && <td><VVBadge v={t.vv} /></td>}
                     <td style={{ maxWidth: 380 }}><button className="linklike" onClick={() => setDetail(t)} title="Show steps and acceptance criteria">{t.title}</button>
                       {t.rationale && !sa && <div className="tiny muted">{t.rationale}</div>}</td>
                     <td className="small" style={{ maxWidth: 220 }}>{t.validation?.scope
@@ -227,6 +249,7 @@ export default function TestCases() {
                         : r ? <button className="btn sm ghost" style={{ padding: 0 }} onClick={() => setOpenRes({ r, ex: execIds[t.id] })}><Badge s={r.status} /></button>
                           : <span className="tiny muted">not run</span>}
                       {t.state === 'BLOCKED' && <div className="tiny" style={{ color: 'var(--blocked)', maxWidth: 220, whiteSpace: 'normal' }}>{t.blocked_reason}</div>}
+                      {notCovered.has(t.id) && <div className="tiny" style={{ color: 'var(--blocked)' }} title="No record in the uploaded data has this situation">not in the current data</div>}
                     </td>
                     <td className="nowrap">{t.validation.type === 'COLUMN_MATCH' && !sa && <button className="btn sm" onClick={() => setTune(t)}>Tune</button>}</td>
                   </tr>)

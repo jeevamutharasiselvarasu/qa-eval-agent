@@ -14,6 +14,7 @@ from ...models import (
     TestResult,
     TransformationExecution,
 )
+from ...services import coverage as coverage_svc
 from ...services import execution as exec_svc
 from ..deps import DB, Analyst, ExecBody, Viewer, get_run, row, wf
 
@@ -81,6 +82,7 @@ def execution_detail(execution_id: str, db: DB, p: Viewer):
                 {
                     "title": t.title if t else "",
                     "category": t.category if t else "",
+                    "vv": coverage_svc.of(t) if t else None,
                     "scope": ((t.validation or {}).get("scope") or {}).get("desc") if t else None,
                     "ac_ids": t.ac_ids if t else [],
                     "requirement_ids": t.requirement_ids if t else [],

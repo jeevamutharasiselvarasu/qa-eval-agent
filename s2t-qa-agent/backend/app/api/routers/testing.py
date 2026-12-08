@@ -14,6 +14,7 @@ from ...models import (
     TestCase,
 )
 from ...services import approvals as approval_svc
+from ...services import coverage as coverage_svc
 from ...services import testgen, testpack
 from ..deps import DB, Analyst, Approver, DecisionBody, ExecBody, Viewer, get_run, jira_run, row, wf
 
@@ -42,7 +43,10 @@ def tests_generate(run_id: str, db: DB, p: Analyst):
 @router.get("/runs/{run_id}/test-cases")
 def tests_list(run_id: str, db: DB, p: Viewer):
     get_run(db, run_id, p)
-    tcs = [row(t) for t in db.scalars(select(TestCase).where(TestCase.run_id == run_id).order_by(TestCase.track, TestCase.id))]
+    tcs = [
+        row(t, {"vv": coverage_svc.of(t)})
+        for t in db.scalars(select(TestCase).where(TestCase.run_id == run_id).order_by(TestCase.track, TestCase.id))
+    ]
     reqs = list(db.scalars(select(Requirement).where(Requirement.run_id == run_id, Requirement.kind == "ACCEPTANCE_CRITERION")))
     covered = {a for t in tcs for a in t["ac_ids"]}
     no_req = [t["id"] for t in tcs if not t["requirement_ids"] and not t["rationale"]]
@@ -53,6 +57,29 @@ def tests_list(run_id: str, db: DB, p: Viewer):
             "tests_without_requirement": no_req,
         },
     }
+
+
+@router.get("/runs/{run_id}/coverage")
+def coverage(run_id: str, db: DB, p: Viewer, execution_id: str | None = None):
+    """Verification / validation split and coverage percentages (latest finished execution unless one is given)."""
+    run = get_run(db, run_id, p)
+    return coverage_svc.compute(db, run, execution_id)
+
+
+class WeightsBody(BaseModel):
+    validation: int = Field(ge=50, le=100, description="Weight of validation in %; verification gets the rest")
+
+
+@router.put("/runs/{run_id}/vv-weights")
+def set_vv_weights(run_id: str, body: WeightsBody, db: DB, p: Analyst):
+    """Weights of the weighted quality score. Validation always weighs at least as much as verification.
+    Reporting only: test cases, results and approvals are not affected."""
+    run = get_run(db, run_id, p)
+    old = coverage_svc.weights(run)
+    run.vv_weights = {"VALIDATION": body.validation, "VERIFICATION": 100 - body.validation}
+    audit(db, p.user, "VV_WEIGHTS_CHANGED", run.id, "QA_RUN", run.id, previous=old, weights=run.vv_weights)
+    db.flush()
+    return coverage_svc.compute(db, run)
 
 
 class TcPatch(BaseModel):

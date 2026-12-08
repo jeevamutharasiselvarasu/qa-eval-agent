@@ -70,13 +70,17 @@ templates without attribute or index fields). `print()` output appears in the lo
 * **Live recheck:** the studio revalidates the current version against the current files (`current_check`), and
   approval revalidates too, so a version that no longer binds after a file is replaced cannot be approved.
 
-### Synthetic test data (Jira runs)
-`services/synthetic.py` builds source files from the column profiles (type, value range, decimals, short code lists;
-no uploaded record is copied), the rule model (base, join, filter, subtraction rules) and the literals the SQL compares
-columns with (sqlglot). It adds one record per negative / edge case, reads the files back through the upload parser,
-runs the current transformation version on them through the engine, and runs every test case's edge-case query on the
-result to report coverage. `POST /api/runs/{id}/synthetic-data` returns the summary; `GET …/synthetic-data/download`
-returns the zip (sources, target, synthetic_records.csv, coverage.csv, README.txt). Standalone runs get 409.
+### Data coverage and synthetic test data (both modes)
+`coverage.data_coverage` runs every data-validation test's edge-case query on the uploaded sources (`src_<alias>`
+views): at least one record means covered by the current data; whole-target validation tests are covered when the
+target has records; verification tests count as covered. `GET /api/runs/{id}/data-coverage` returns the two lists and
+the overall and data-validation percentages (also in `/coverage` and the report). `services/synthetic.py` builds
+sources from column profiles (types, ranges, decimals, short code lists; nothing copied), the rule model and the SQL's
+literals (Jira) or the saved configuration (standalone), plants boundary values, negative values, error conditions and
+edge cases, reads the files back through the upload parser, builds the target (approved SQL through the engine, or the
+source renamed to the target for standalone runs) and runs the not-covered tests' queries on the synthetic sources to
+report which ones it recreates and the overall coverage with it. Error-condition files hold type-breaking values and
+rows with a wrong field count. `POST /api/runs/{id}/synthetic-data` returns the summary; `GET …/download` the zip.
 
 ### Approvals and invalidation
 Each artifact (REQUIREMENTS, DATASETS, MAPPINGS, TRANSFORMATION, TEST_CASES, EXECUTION_SETTINGS) is

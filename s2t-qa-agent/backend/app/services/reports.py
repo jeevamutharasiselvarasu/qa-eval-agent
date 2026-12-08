@@ -28,6 +28,7 @@ from ..models import (
     TestResult,
     TransformationVersion,
 )
+from . import coverage as coverage_svc
 from .approvals import approval_state
 from .report_render import render_html, render_xlsx
 from .validation import CheckError, compare_targets
@@ -419,6 +420,7 @@ def collect(db: Session, run: QARun, execution_ids: list[str] | None = None) -> 
                 "title": tcs[r.test_case_id].title,
                 "test_category": tcs[r.test_case_id].category,
                 "classification": classify(tcs[r.test_case_id]),
+                "vv": coverage_svc.LABEL[coverage_svc.of(tcs[r.test_case_id])],
                 "severity": tcs[r.test_case_id].severity,
                 "acceptance": tcs[r.test_case_id].acceptance or "",
                 "failure_reason": r.message if r.status in ("FAIL", "ERROR", "BLOCKED") else "",
@@ -483,6 +485,7 @@ def collect(db: Session, run: QARun, execution_ids: list[str] | None = None) -> 
     }
     data["conclusion"] = conclusion(data["summary"], data["test_results"])
     data["configuration"] = run.comparison if run.mode == "STANDALONE" else None
+    data["coverage"] = coverage_svc.compute(db, run, ex_ids[0] if ex_ids else None)
     return data
 
 
@@ -508,6 +511,21 @@ def _failure_row(f: FailureAnalysis, tc: TestCase | None, r: TestResult | None) 
     }
 
 
+def _coverage_columns(cov: dict) -> dict:
+    req = cov.get("requirements") or {}
+    return {
+        "execution_coverage_pct": (cov.get("execution") or {}).get("pct"),
+        "edge_case_coverage_pct": (cov.get("edge_cases") or {}).get("pct"),
+        "ac_tested_pct": (req.get("acceptance_criteria") or {}).get("tested_pct"),
+        "ac_executed_pct": (req.get("acceptance_criteria") or {}).get("executed_pct"),
+        "requirement_tested_pct": (req.get("requirements") or {}).get("tested_pct"),
+        "verification_pass_rate": ((cov.get("classes") or {}).get("VERIFICATION") or {}).get("pass_rate"),
+        "validation_pass_rate": ((cov.get("classes") or {}).get("VALIDATION") or {}).get("pass_rate"),
+        "weighted_quality_score": (cov.get("weighted") or {}).get("score"),
+        "validation_weight_pct": ((cov.get("weighted") or {}).get("weights") or {}).get("VALIDATION"),
+    }
+
+
 def _powerbi(data: dict, path: Path) -> None:
     """Star-schema CSVs: fact_test_result, dim_test_case, dim_requirement_trace, fact_column_difference, dim_run."""
     s = data["summary"]
@@ -518,10 +536,11 @@ def _powerbi(data: dict, path: Path) -> None:
                 "jira_ticket": s["jira_ticket"],
                 "overall": s["overall"],
                 **{f"n_{k}": v for k, v in s["counts"].items()},
+                **_coverage_columns(data.get("coverage") or {}),
             }
         ],
         "fact_test_result.csv": [
-            {"qa_run_id": s["qa_run_id"], **{k: r[k] for k in ("test_case_id", "execution_id", "category", "status", "duration_ms")}}
+            {"qa_run_id": s["qa_run_id"], **{k: r[k] for k in ("test_case_id", "execution_id", "category", "vv", "status", "duration_ms")}}
             for r in data["test_results"]
         ],
         "dim_test_case.csv": [
@@ -529,6 +548,7 @@ def _powerbi(data: dict, path: Path) -> None:
                 "test_case_id": r["test_case_id"],
                 "title": r["title"],
                 "category": r["category"],
+                "verification_or_validation": r["vv"],
                 "acceptance_criteria": r["acceptance_criteria"],
                 "requirements": r["requirements"],
             }

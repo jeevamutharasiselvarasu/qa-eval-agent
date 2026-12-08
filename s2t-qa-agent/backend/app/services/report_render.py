@@ -182,6 +182,109 @@ def comparison_columns(data: dict) -> list[dict]:
     return [{**c, "status": "FAIL" if c["differences"] else "PASS"} for c in (data.get("column_comparison") or {}).get("columns") or []]
 
 
+def _p(v) -> str:
+    return "–" if v is None else f"{v:g}%"
+
+
+def coverage_rows(data: dict) -> list[dict]:
+    """The coverage percentages as measure / value / detail rows (report and Excel)."""
+    cov = data.get("coverage") or {}
+    if not cov:
+        return []
+    rows = []
+    ws = cov.get("weighted") or {}
+    if ws:
+        rows.append(
+            {
+                "measure": "Weighted quality score",
+                "value": _p(ws.get("score")),
+                "detail": ws.get("formula", "") + (f". {ws['note']}" if ws.get("note") else ""),
+            }
+        )
+    dcov = cov.get("data")
+    if dcov:
+        rows += [
+            {
+                "measure": "Overall coverage by the current data",
+                "value": _p(dcov["overall_pct"]),
+                "detail": f"{dcov['verification'] + len(dcov['covered'])} of {dcov['test_cases']} test cases: all verification test cases "
+                "(they check the files) and the data-validation test cases whose situation occurs in the uploaded data",
+            },
+            {
+                "measure": "Data-validation coverage by the current data",
+                "value": _p(dcov["validation_pct"]),
+                "detail": f"{len(dcov['covered'])} of {dcov['validation']} covered; {len(dcov['not_covered'])} not covered "
+                "(the synthetic test data can recreate them)",
+            },
+        ]
+    req = cov.get("requirements")
+    if req:
+        ac, rq = req["acceptance_criteria"], req["requirements"]
+        rows += [
+            {
+                "measure": "Acceptance criteria with a test case",
+                "value": _p(ac["tested_pct"]),
+                "detail": f"{ac['tested']} of {ac['total']}",
+            },
+            {
+                "measure": "Acceptance criteria tested on the data",
+                "value": _p(ac["executed_pct"]),
+                "detail": f"{ac['executed']} of {ac['total']} have a pass/fail result ({ac['passed']} passed)",
+            },
+            {"measure": "Requirements with a test case", "value": _p(rq["tested_pct"]), "detail": f"{rq['tested']} of {rq['total']}"},
+        ]
+    ex, ec = cov.get("execution") or {}, cov.get("edge_cases") or {}
+    nev = ex.get("not_evaluated") or {}
+    rows.append(
+        {
+            "measure": "Execution coverage",
+            "value": _p(ex.get("pct")),
+            "detail": f"{ex.get('evaluated', 0)} of {ex.get('test_cases', 0)} test cases have a pass/fail result"
+            + f"; not in data {nev.get('skipped', 0)}, blocked {nev.get('blocked', 0)}, "
+            + f"not run {nev.get('not_run', 0) + nev.get('not_executed', 0)}",
+        }
+    )
+    rows.append(
+        {
+            "measure": "Edge-case coverage",
+            "value": _p(ec.get("pct")),
+            "detail": f"{ec.get('in_data', 0)} of {ec.get('edge_case_tests', 0)} edge cases occur in the uploaded data"
+            + (f"; {ec.get('not_in_data', 0)} not in the data" if ec.get("not_in_data") else ""),
+        }
+    )
+    return rows
+
+
+def vv_rows(data: dict) -> list[dict]:
+    """Verification and validation side by side (report and Excel)."""
+    out = []
+    w = ((data.get("coverage") or {}).get("weighted") or {}).get("weights") or {}
+    for cls in ("VALIDATION", "VERIFICATION"):
+        c = ((data.get("coverage") or {}).get("classes") or {}).get(cls)
+        if not c:
+            continue
+        r = c["results"]
+        out.append(
+            {
+                "class": c["label"],
+                "weight": f"{w[cls]}%" if cls in w else "–",
+                "meaning": "Is the target file built right? (file, schema, counts, keys, duplicates, data types)"
+                if cls == "VERIFICATION"
+                else "Is the data right? (values, records, business rules, edge cases, statistics)",
+                "test_cases": c["test_cases"],
+                "PASS": r["PASS"],
+                "FAIL": r["FAIL"],
+                "not_evaluated": r["SKIPPED"] + r["BLOCKED"] + r["ERROR"] + r["NOT_EXECUTED"] + r["NOT_RUN"],
+                "pass_rate": _p(c["pass_rate"]),
+                "executed": _p(c["executed_pct"]),
+            }
+        )
+    return out
+
+
+VV_ORDER = {"Validation": 0, "Verification": 1}
+
+
 def html_context(data: dict, generated_at: datetime | None = None) -> dict:
     """Everything the template shows, derived from the collected report data."""
     s = data["summary"]
@@ -212,6 +315,10 @@ def html_context(data: dict, generated_at: datetime | None = None) -> dict:
         "config_rows": config_rows(data.get("configuration")),
         "dc": data.get("data_comparison") or {"status": "NOT_RUN", "message": "Record comparison was not run."},
         "file_rows": data.get("file_validation") or [],
+        "coverage_rows": coverage_rows(data),
+        "vv_rows": vv_rows(data),
+        "weighted": (data.get("coverage") or {}).get("weighted") or {},
+        "not_covered_by_data": ((data.get("coverage") or {}).get("data") or {}).get("not_covered") or [],
         "concl": data.get("conclusion") or {"title": title, "text": explanation},
         "comparison_text": comparison_text(data),
         "comparison_columns": comparison_columns(data),
@@ -252,7 +359,7 @@ def html_context(data: dict, generated_at: datetime | None = None) -> dict:
                 "scope": ("Only records with " + r["scope"]) if r.get("scope") else "Whole target",
                 "classification": r.get("classification") or _s(r.get("test_type")).capitalize(),
             }
-            for r in data["test_results"]
+            for r in sorted(data["test_results"], key=lambda r: (VV_ORDER.get(r.get("vv"), 2), r["test_case_id"]))
         ],
         "column_rules": [m for m in data["mappings"] if m.get("target_column")],
         "sections": secs,
@@ -437,6 +544,7 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
         [
             ("test_case_id", "Test case ID"),
             ("title", "Test scenario"),
+            ("vv", "Verification / Validation"),
             ("test_category", "Category"),
             ("classification", "Positive / Negative"),
             ("acceptance", "Acceptance criteria"),
@@ -447,6 +555,23 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
             ("failure_reason", "Failure reason"),
         ],
     )
+    if data.get("coverage"):
+        _sheet(
+            wb,
+            "Coverage",
+            [x for x in coverage_rows(data) if x["measure"] == "Weighted quality score"]
+            + [
+                {
+                    "measure": f"{r['class']} (weight {r['weight']})",
+                    "value": r["pass_rate"] + " pass rate",
+                    "detail": f"{r['test_cases']} test cases: {r['PASS']} passed, {r['FAIL']} failed, {r['not_evaluated']} not evaluated "
+                    f"({r['executed']} executed). {r['meaning']}",
+                }
+                for r in vv_rows(data)
+            ]
+            + [x for x in coverage_rows(data) if x["measure"] != "Weighted quality score"],
+            [("measure", "Measure"), ("value", "Value"), ("detail", "Detail")],
+        )
     dc = data.get("data_comparison") or {}
     _sheet(
         wb,

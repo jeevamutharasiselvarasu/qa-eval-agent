@@ -29,15 +29,15 @@ export default function QAReport({ refreshKey = 0 }) {
         {s.open_gaps.length > 0 && <div className="small mt" style={{ color: 'var(--blocked)' }}>Open gaps at report time: {s.open_gaps.map(g => g.id).join(', ')}</div>}
       </Card>
       <Card title="Generated reports" flush>
-        {!reports?.length ? <Empty>No report files yet.</Empty> : <table className="t"><tbody>{reports.map(r => (
+        {!reports?.length ? <Empty>No report files yet.</Empty> : <div className="tw"><table className="t"><tbody>{reports.map(r => (
           <tr key={r.id}><td className="mono small">{r.id}</td><td><Badge s={r.overall.startsWith('PASS') ? 'PASS' : 'FAIL'}>{r.overall}</Badge></td><td className="small">{fmtDate(r.created_at)} · {r.created_by}</td><td className="tiny"><Ids ids={r.execution_ids} /></td>
-            <td className="nowrap">
+            <td><div className="row wrap gap-s">
               <button className="btn sm" onClick={() => dl(r, 'xlsx')}><FileSpreadsheet size={13} />Excel</button>{' '}
               <button className="btn sm" onClick={() => dl(r, 'html')}><FileText size={13} />HTML</button>{' '}
               <button className="btn sm" onClick={() => dl(r, 'json')}><FileJson size={13} />JSON</button>{' '}
               <button className="btn sm" onClick={() => dl(r, 'powerbi')}><BarChart3 size={13} />Power BI</button>{' '}
               <a className="btn sm ghost" href={`/api/reports/${r.id}/download/html?inline=true`} target="_blank" rel="noreferrer"><ExternalLink size={13} />Open</a>
-            </td></tr>))}</tbody></table>}
+            </div></td></tr>))}</tbody></table></div>}
       </Card>
       {dc.status === 'OK' && <Card title="Data comparison" sub={`Records matched on ${(dc.keys || []).join(' + ')}: ${dc.expected_records} expected, ${dc.target_records} in the target.`}>
         <div className="grid g4">

@@ -6,13 +6,14 @@ import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, Empty, ResultBar, useAction, useLoad } from '../../components/ui.jsx'
 import ExecutionMonitor, { ResultModal } from './ExecutionMonitor.jsx'
 import QAReport from './QAReport.jsx'
-import SyntheticData from './SyntheticData.jsx'
+import DataCoverage from './DataCoverage.jsx'
 import StepNav from './StepNav.jsx'
 import { CATEGORIES, TestDetail, TypeBadge, useLatestResults } from './TestCases.jsx'
 import { isStandalone } from './flow.js'
+import Coverage, { VV, VV_ORDER, VVBadge } from './Coverage.jsx'
 
 export default function Results() {
-  const { runId, run, reload: reloadRun } = useRun()
+  const { runId, run, reload: reloadRun, meta } = useRun()
   const sa = isStandalone(run)
   const [detail, setDetail] = useState(null)
   const [pack, reloadPack] = useLoad(() => api.get(`/runs/${runId}/test-pack`), [runId])
@@ -21,6 +22,7 @@ export default function Results() {
   const [results, execIds] = useLatestResults(runId, tick)
   const [tcData] = useLoad(() => api.get(`/runs/${runId}/test-cases`), [runId, tick])
   const [force, setForce] = useState(false)
+  const [groupBy, setGroupBy] = useState('VV')
   const [open, setOpen] = useState(null)
   const [busy, act] = useAction()
   const running = (execs || []).some(e => ['QUEUED', 'RUNNING'].includes(e.status))
@@ -40,7 +42,7 @@ export default function Results() {
   const allTcs = [...(tcData?.test_cases || [])].sort((x, y) => x.id.localeCompare(y.id, undefined, { numeric: true }))
   const tcs = allTcs.filter(t => t.selected !== false)
   const acs = tcData?.coverage?.acceptance_criteria || []
-  const rowsFor = (id) => sa ? tcs.filter(t => t.category === id) : tcs.filter(t => id === 'TL' ? t.basis === 'TRANSFORMATION_LOGIC' : id === 'GEN' ? (!t.ac_ids.length && t.basis !== 'TRANSFORMATION_LOGIC') : t.ac_ids.includes(id))
+  const rowsFor = (id) => VV[id] ? tcs.filter(t => t.vv === id) : sa ? tcs.filter(t => t.category === id) : tcs.filter(t => id === 'TL' ? t.basis === 'TRANSFORMATION_LOGIC' : id === 'GEN' ? (!t.ac_ids.length && t.basis !== 'TRANSFORMATION_LOGIC') : t.ac_ids.includes(id))
   const tally = (list) => {
     const c = { PASS: 0, FAIL: 0, BLOCKED: 0, ERROR: 0, SKIPPED: 0 }
     list.forEach(t => { const s = t.state === 'BLOCKED' ? 'BLOCKED' : results[t.id]?.status; if (s && c[s] !== undefined) c[s]++ })
@@ -66,17 +68,22 @@ export default function Results() {
         <label className="row gap-s small mt"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} />Run again even if nothing changed (otherwise the previous identical results are reused)</label>
       </Card>
 
-      <Card title="Results of the selected test cases" sub={sa ? 'Grouped by category. Click a status to see the evidence and, for failures, the AI analysis; click a test to see its acceptance criteria.'
-        : 'Grouped by acceptance criterion, transformation logic and general checks. Click a status to see the evidence and, for failures, the AI analysis.'} flush>
+      <Coverage runId={runId} canEdit={meta?.role !== 'viewer'} refreshKey={tick} />
+
+      <Card title="Results of the selected test cases" sub={groupBy === 'VV' ? 'Verification (is the target file built right?) and validation (is the data right?). Click a status to see the evidence and, for failures, the AI analysis.'
+        : sa ? 'Grouped by category. Click a status to see the evidence and, for failures, the AI analysis; click a test to see its acceptance criteria.'
+          : 'Grouped by acceptance criterion, transformation logic and general checks. Click a status to see the evidence and, for failures, the AI analysis.'}
+        actions={<div className="seg">{[['VV', 'Validation / Verification'], ['DEFAULT', sa ? 'Categories' : 'Acceptance criteria groups']].map(([k, l]) =>
+          <button key={k} className={groupBy === k ? 'on' : ''} onClick={() => setGroupBy(k)}>{l}</button>)}</div>} flush>
         {!tcs.length ? <Empty>No test cases selected. <Link to={`/runs/${runId}/tests`}>Choose test cases</Link>.</Empty> : <div className="tw"><table className="t">
           <thead><tr><th>Group</th><th>Summary</th><th>Tests</th></tr></thead>
-          <tbody>{(sa ? CATEGORIES.map(([title, text]) => ({ id: title, label: title, text })) : [...acs.map(a => ({ id: a.ac_id, label: a.ac_id, text: a.text })), { id: 'TL', label: 'Transformation logic', text: 'Checks derived from the SQL itself' },
+          <tbody>{(groupBy === 'VV' ? VV_ORDER.map(k => ({ id: k, label: VV[k].label, text: VV[k].text, vv: k })) : sa ? CATEGORIES.map(([title, text]) => ({ id: title, label: title, text })) : [...acs.map(a => ({ id: a.ac_id, label: a.ac_id, text: a.text })), { id: 'TL', label: 'Transformation logic', text: 'Checks derived from the SQL itself' },
             { id: 'GEN', label: 'General', text: 'General reconciliation and data quality' }]).map(a => {
             const list = rowsFor(a.id)
             if (!list.length) return null
             return (
               <tr key={a.id}>
-                <td style={{ maxWidth: 320 }}><span className="badge outline">{a.label}</span><div className="small mt-s">{a.text}</div></td>
+                <td style={{ maxWidth: 320 }}>{a.vv ? <VVBadge v={a.vv} /> : <span className="badge outline">{a.label}</span>}<div className="small mt-s">{a.text}</div></td>
                 <td style={{ minWidth: 140 }}><ResultBar s={tally(list)} /></td>
                 <td>{list.map(t => {
                   const r = results[t.id]
@@ -84,6 +91,7 @@ export default function Results() {
                   return (
                     <div key={t.id} className="row gap-s small" style={{ marginBottom: 4 }}>
                       <TypeBadge t={t.test_type} />
+                      {groupBy !== 'VV' && <VVBadge v={t.vv} />}
                       {r ? <button className="btn sm ghost" style={{ padding: 0 }} onClick={() => setOpen({ r, ex: execIds[t.id] })}><Badge s={st} /></button>
                         : st ? <span title={t.blocked_reason}><Badge s={st} /></span> : <span className="tiny muted">not run</span>}
                       <button className="linklike" onClick={() => setDetail(t)}>{t.title}</button>
@@ -96,7 +104,7 @@ export default function Results() {
       </Card>
 
       <QAReport refreshKey={tick} />
-      {!isStandalone(run) && <SyntheticData runId={runId} />}
+      <DataCoverage runId={runId} refreshKey={tick} canGenerate={meta?.role !== 'viewer'} />
       <details className="card card-b"><summary className="small"><b>Execution details</b> (executions, logs, retry and cancel)</summary>
         <div className="mt"><ExecutionMonitor compact onFinished={() => setTick(t => t + 1)} /></div></details>
       {detail && <TestDetail t={detail} onClose={() => setDetail(null)} />}
