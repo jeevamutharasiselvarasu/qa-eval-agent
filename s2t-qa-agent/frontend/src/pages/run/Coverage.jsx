@@ -17,6 +17,12 @@ export function VVBadge({ v }) {
   return <span className="badge" style={{ background: s.bg, color: s.color, border: `1px solid ${s.color}33` }} title={s.text}>{s.label}</span>
 }
 
+/** Result bar over the test cases covered by the data only (the not-covered ones are left out). */
+export function inScopeBar(c) {
+  const r = c.results, total = c.test_cases - (c.not_covered ?? 0)
+  return { total, PASS: r.PASS, FAIL: r.FAIL, BLOCKED: r.BLOCKED, ERROR: r.ERROR, NOT_EXECUTED: Math.max(0, total - r.PASS - r.FAIL - r.BLOCKED - r.ERROR) }
+}
+
 function Meter({ label, pct, detail, hint }) {
   const has = pct !== null && pct !== undefined
   const color = !has ? 'var(--border-strong)' : pct >= 90 ? 'var(--pass, #1a7f4b)' : pct >= 60 ? 'var(--blocked, #b7791f)' : 'var(--fail, #c0392b)'
@@ -68,31 +74,33 @@ export default function Coverage({ runId, refreshKey = 0, title = 'Test coverage
             : `${ac.tested} of ${ac.total} acceptance criteria have test cases`}
           hint="Jira acceptance criteria with at least one test case and, after a run, with at least one pass/fail result" />}
         <Meter label="Execution coverage" pct={ex.pct}
-          detail={ran ? `${ex.evaluated} of ${ex.test_cases} test cases passed or failed · not in data ${nev.skipped || 0} · blocked ${nev.blocked || 0} · not run ${(nev.not_run || 0) + (nev.not_executed || 0)}`
-            : `${ex.test_cases} test cases, ${ex.selected} selected`}
-          hint="Test cases that produced a pass or fail result, out of all test cases in the pack" />
+          detail={ran ? `${ex.evaluated} of ${ex.in_scope ?? ex.test_cases} covered test cases passed or failed · blocked ${nev.blocked || 0} · not run ${(nev.not_run || 0) + (nev.not_executed || 0)}${ex.not_covered ? ` · ${ex.not_covered} not covered by the data (not counted)` : ''}`
+            : `${ex.test_cases} test cases, ${ex.selected} selected${ex.not_covered ? ` · ${ex.not_covered} not covered by the data (not counted)` : ''}`}
+          hint="Test cases that produced a pass or fail result, out of the test cases covered by the uploaded data. Test cases whose situation is not in the data are left out." />
         <Meter label="Edge-case coverage" pct={ed.pct}
           detail={ran ? `${ed.in_data} of ${ed.edge_case_tests} edge cases occur in the uploaded data${ed.not_in_data ? ` · ${ed.not_in_data} not in the data` : ''}`
             : `${ed.edge_case_tests} edge-case tests`}
           hint="Edge-case tests whose situation exists in the uploaded data. The rest are reported as not in the data, never as passed." />
       </div>
       <div className="tw mt"><table className="t">
-        <thead><tr><th>Class</th><th className="num">Weight</th><th>What it checks</th><th className="num">Test cases</th><th>Results</th><th className="num">Pass rate</th><th className="num">Executed</th></tr></thead>
+        <thead><tr><th>Class</th><th className="num">Weight</th><th>What it checks</th><th className="num">Test cases</th><th className="num" title="Situation not in the uploaded data: left out of the percentages">Not covered</th><th>Results</th><th className="num">Pass rate</th><th className="num">Executed</th></tr></thead>
         <tbody>{VV_ORDER.map(k => {
-          const c = cov.classes[k]; const r = c.results
+          const c = cov.classes[k]
           return (
             <tr key={k}>
               <td><VVBadge v={k} /></td>
               <td className="num">{w ? `${w.weights[k]}%` : '–'}</td>
               <td className="small muted" style={{ maxWidth: 360 }}>{VV[k].text}</td>
               <td className="num">{c.test_cases}</td>
-              <td>{ran ? <ResultBar s={{ total: c.test_cases, PASS: r.PASS, FAIL: r.FAIL, BLOCKED: r.BLOCKED, ERROR: r.ERROR, SKIPPED: r.SKIPPED, NOT_EXECUTED: r.NOT_EXECUTED + r.NOT_RUN }} />
+              <td className="num">{c.not_covered ?? 0}</td>
+              <td>{ran ? <ResultBar s={inScopeBar(c)} />
                 : <span className="tiny muted">not run yet</span>}</td>
               <td className="num">{c.pass_rate === null ? '–' : `${c.pass_rate}%`}</td>
               <td className="num">{c.executed_pct === null || !ran ? '–' : `${c.executed_pct}%`}</td>
             </tr>)
         })}</tbody>
       </table></div>
+      <div className="tiny muted mt-s">Pass rates, executed percentages and the weighted score count only the test cases covered by the uploaded data; test cases whose situation is not in the data are left out.</div>
       {ran && ed.missing?.length > 0 && <details className="mt"><summary className="small">Edge cases not in the uploaded data ({ed.missing.length})</summary>
         <ul className="small mt-s">{ed.missing.map(m => <li key={m.test_case}><span className="mono">{m.test_case}</span>: {m.edge_case}</li>)}</ul>
         <div className="tiny muted">To cover them, add such records to the source and target files (or use the synthetic test data).</div></details>}

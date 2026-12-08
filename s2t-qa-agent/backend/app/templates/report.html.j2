@@ -86,7 +86,9 @@
   <p class="muted">{{ weighted.formula }}{% if weighted.note %}. {{ weighted.note }}{% endif %}</p>
   {%- endif %}
   {{ table(vv_rows, [('class', 'Class'), ('weight', 'Weight'), ('meaning', 'What it checks'), ('test_cases', 'Test cases'), ('PASS', 'Passed'), ('FAIL', 'Failed'),
-                     ('not_evaluated', 'Not evaluated'), ('pass_rate', 'Pass rate'), ('executed', 'Executed')], 'No test cases.') }}
+                     ('not_evaluated', 'Not evaluated'), ('not_covered', 'Not covered by the data'), ('pass_rate', 'Pass rate'), ('executed', 'Executed')], 'No test cases.') }}
+  <p class="muted">Pass rates, executed percentages and the weighted score count only the test cases covered by the uploaded data;
+    test cases whose situation is not in the data are listed separately and left out of these percentages.</p>
   {%- endif %}
   {%- if coverage_rows %}
   <h3>Test coverage</h3>

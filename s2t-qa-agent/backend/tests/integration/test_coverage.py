@@ -52,7 +52,15 @@ def test_jira_run_coverage_before_and_after_execution(client):
     assert cov["execution_id"] == ex["id"]
     evaluated = sum(1 for r in ex["results"] if r["status"] in ("PASS", "FAIL"))
     total = cov["execution"]["test_cases"]
-    assert cov["execution"]["evaluated"] == evaluated and cov["execution"]["pct"] == round(100 * evaluated / total, 1)
+    skipped = {r["test_case_id"] for r in ex["results"] if r["status"] == "SKIPPED"}
+    not_cov = {i["test_case"] for i in cov["data"]["not_covered"]} | skipped
+    # test cases not covered by the data are left out of the percentage
+    assert skipped and cov["execution"]["not_covered"] == len(not_cov) and cov["execution"]["in_scope"] == total - len(not_cov)
+    assert cov["execution"]["evaluated"] == evaluated and cov["execution"]["pct"] == round(100 * evaluated / (total - len(not_cov)), 1)
+    for k in (VALIDATION, VERIFICATION):
+        c = cov["classes"][k]
+        assert c["executed_pct"] == round(100 * c["evaluated"] / (c["test_cases"] - c["not_covered"]), 1)
+    assert cov["classes"][VERIFICATION]["not_covered"] == 0
     edge = cov["edge_cases"]
     assert edge["edge_case_tests"] == edge["in_data"] + edge["not_in_data"] + edge["blocked"] + edge["not_run"]
     assert edge["not_in_data"] == len(edge["missing"]) and 0 < edge["pct"] < 100  # the sample data lacks some edge cases

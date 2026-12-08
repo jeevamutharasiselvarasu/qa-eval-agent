@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api.js'
 import { ToastProvider } from '../../components/ui.jsx'
-import Coverage from './Coverage.jsx'
+import Coverage, { inScopeBar } from './Coverage.jsx'
 
 vi.mock('../../api.js', () => ({ api: { get: vi.fn(), put: vi.fn() } }))
 
@@ -51,5 +51,17 @@ describe('Coverage', () => {
     show({ canEdit: false })
     await screen.findByText('Weighted quality score')
     expect(screen.queryByRole('button', { name: 'Change weights' })).toBeNull()
+  })
+
+  it('leaves the test cases not covered by the data out of the percentages', async () => {
+    const cov = COV()
+    cov.classes.VALIDATION = { ...cov.classes.VALIDATION, test_cases: 14, not_covered: 4, executed_pct: 100,
+      results: { ...cov.classes.VALIDATION.results, SKIPPED: 4 } }
+    cov.execution = { test_cases: 19, not_covered: 4, in_scope: 15, selected: 19, evaluated: 15, not_evaluated: { skipped: 4 }, pct: 100 }
+    api.get.mockResolvedValue(cov)
+    show()
+    expect(await screen.findByText(/15 of 15 covered test cases passed or failed/)).toBeInTheDocument()
+    expect(screen.getByText(/4 not covered by the data \(not counted\)/)).toBeInTheDocument()
+    expect(inScopeBar(cov.classes.VALIDATION)).toEqual({ total: 10, PASS: 6, FAIL: 4, BLOCKED: 0, ERROR: 0, NOT_EXECUTED: 0 })
   })
 })

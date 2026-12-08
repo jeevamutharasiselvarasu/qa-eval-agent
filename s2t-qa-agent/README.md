@@ -231,6 +231,9 @@ acceptance criteria tested (Jira runs: with a test case, and with a pass/fail re
 coverage (test cases that passed or failed out of all test cases) and edge-case coverage (edge cases that occur
 in the uploaded data), plus the pass rate per class. The report (HTML, Excel *Coverage* sheet, JSON, Power BI)
 contains the same split and percentages. `GET /api/runs/{id}/coverage` returns them.
+Test cases **not covered by the current data** (their situation has no record in the uploaded files) are left out
+of the result percentages: execution coverage, executed % and pass rate per class, and the weighted score count only
+the covered test cases. The not-covered ones are shown as a separate count (and in the Data coverage card).
 Validation carries more weight: the **weighted quality score** is 70% × validation pass rate + 30% × verification
 pass rate by default. Change the weight with **Weights** on the coverage panel (validation 50–100%, verification
 gets the rest; `PUT /api/runs/{id}/vv-weights`). It only affects the score, never the test cases, results or
@@ -356,7 +359,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 66 passed
+npm test              :: 67 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

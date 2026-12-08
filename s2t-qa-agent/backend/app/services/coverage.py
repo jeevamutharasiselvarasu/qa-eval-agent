@@ -72,6 +72,11 @@ def compute(db: Session, run: QARun, execution_id: str | None = None) -> dict:
             return res[t.id]
         return "BLOCKED" if t.state == "BLOCKED" else "NOT_RUN"
 
+    # test cases the uploaded data does not cover (no record in their situation) are left out of every result
+    # percentage: they could not be evaluated, so they count neither for nor against the data
+    data = data_coverage(db, run)
+    not_cov = {i["test_case"] for i in data["not_covered"]} | {t.id for t in tcs if status(t) == "SKIPPED"}
+
     # --- verification / validation split
     classes = {}
     for cls in ORDER:
@@ -80,27 +85,33 @@ def compute(db: Session, run: QARun, execution_id: str | None = None) -> dict:
             s: sum(1 for t in group if status(t) == s) for s in ("PASS", "FAIL", "SKIPPED", "BLOCKED", "ERROR", "NOT_EXECUTED", "NOT_RUN")
         }
         evaluated = counts["PASS"] + counts["FAIL"]
+        n_nc = sum(1 for t in group if t.id in not_cov)
         classes[cls] = {
             "label": LABEL[cls],
             "test_cases": len(group),
+            "not_covered": n_nc,
+            "in_scope": len(group) - n_nc,
             "selected": sum(1 for t in group if t.selected is not False),
             "by_type": {k: sum(1 for t in group if t.test_type == k) for k in ("POSITIVE", "NEGATIVE", "EDGE", "GENERAL")},
             "results": counts,
             "evaluated": evaluated,
             "pass_rate": pct(counts["PASS"], evaluated),
-            "executed_pct": pct(evaluated, len(group)),
+            "executed_pct": pct(evaluated, len(group) - n_nc),
         }
 
     # --- execution coverage
     evaluated = sum(1 for t in tcs if status(t) in EVALUATED)
+    in_scope = len(tcs) - len(not_cov)
     execution = {
         "test_cases": len(tcs),
+        "not_covered": len(not_cov),
+        "in_scope": in_scope,
         "selected": sum(1 for t in tcs if t.selected is not False),
         "evaluated": evaluated,
         "not_evaluated": {
             s.lower(): sum(1 for t in tcs if status(t) == s) for s in ("SKIPPED", "BLOCKED", "ERROR", "NOT_EXECUTED", "NOT_RUN")
         },
-        "pct": pct(evaluated, len(tcs)) if ex else None,
+        "pct": pct(evaluated, in_scope) if ex else None,
     }
 
     # --- edge-case coverage
@@ -167,7 +178,7 @@ def compute(db: Session, run: QARun, execution_id: str | None = None) -> dict:
         "execution_id": ex.id if ex else None,
         "classes": classes,
         "weighted": weighted_score(classes, weights(run)),
-        "data": data_coverage(db, run),
+        "data": data,
         "execution": execution,
         "edge_cases": edge_cov,
         "requirements": requirements,

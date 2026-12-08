@@ -239,9 +239,9 @@ def coverage_rows(data: dict) -> list[dict]:
         {
             "measure": "Execution coverage",
             "value": _p(ex.get("pct")),
-            "detail": f"{ex.get('evaluated', 0)} of {ex.get('test_cases', 0)} test cases have a pass/fail result"
-            + f"; not in data {nev.get('skipped', 0)}, blocked {nev.get('blocked', 0)}, "
-            + f"not run {nev.get('not_run', 0) + nev.get('not_executed', 0)}",
+            "detail": f"{ex.get('evaluated', 0)} of {ex.get('in_scope', ex.get('test_cases', 0))} test cases covered by the data "
+            + f"have a pass/fail result; blocked {nev.get('blocked', 0)}, not run {nev.get('not_run', 0) + nev.get('not_executed', 0)}. "
+            + f"{ex.get('not_covered', 0)} test cases not covered by the data are not counted",
         }
     )
     rows.append(
@@ -274,7 +274,8 @@ def vv_rows(data: dict) -> list[dict]:
                 "test_cases": c["test_cases"],
                 "PASS": r["PASS"],
                 "FAIL": r["FAIL"],
-                "not_evaluated": r["SKIPPED"] + r["BLOCKED"] + r["ERROR"] + r["NOT_EXECUTED"] + r["NOT_RUN"],
+                "not_covered": c.get("not_covered", r["SKIPPED"]),
+                "not_evaluated": r["BLOCKED"] + r["ERROR"] + r["NOT_EXECUTED"] + r["NOT_RUN"],
                 "pass_rate": _p(c["pass_rate"]),
                 "executed": _p(c["executed_pct"]),
             }
@@ -564,8 +565,9 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
                 {
                     "measure": f"{r['class']} (weight {r['weight']})",
                     "value": r["pass_rate"] + " pass rate",
-                    "detail": f"{r['test_cases']} test cases: {r['PASS']} passed, {r['FAIL']} failed, {r['not_evaluated']} not evaluated "
-                    f"({r['executed']} executed). {r['meaning']}",
+                    "detail": f"{r['test_cases']} test cases: {r['PASS']} passed, {r['FAIL']} failed, {r['not_evaluated']} not evaluated, "
+                    f"{r['not_covered']} not covered by the data and not counted "
+                    f"({r['executed']} of the covered ones executed). {r['meaning']}",
                 }
                 for r in vv_rows(data)
             ]
