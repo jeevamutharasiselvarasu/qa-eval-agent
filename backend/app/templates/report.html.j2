@@ -1,0 +1,207 @@
+{#- QA validation report (both validation modes). Context is prepared by app/services/report_render.py (autoescape is on). -#}
+{%- macro pill(status, label=None) -%}
+<span class="pill" style="color:{{ color[status] | default(color.SKIPPED) }};background:{{ bg[status] | default(bg.SKIPPED) }}">{{ label or status_label.get(status, status | replace('_', ' ') | title) }}</span>
+{%- endmacro -%}
+{%- macro table(rows, cols, empty='None.', cls='') -%}
+{%- if not rows -%}<p class="muted">{{ empty }}</p>
+{%- else -%}
+<div class="tw"><table class="{{ cls }}">
+  <thead><tr>{% for key, label in cols %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {%- for r in rows %}
+    <tr>{% for key, label in cols %}
+      {%- set v = r.get(key) -%}
+      {%- if key == 'status' -%}<td>{{ pill(v) }}</td>
+      {%- elif key == 'coverage' -%}<td>{{ pill(coverage[v][0] if v in coverage else 'SKIPPED', coverage[v][1] if v in coverage else v) }}</td>
+      {%- else -%}<td class="{{ key }}">{{ '' if v is none else v }}</td>{%- endif -%}
+    {% endfor %}</tr>
+  {%- endfor %}
+  </tbody>
+</table></div>
+{%- endif -%}
+{%- endmacro -%}
+{%- macro h2(key, text) -%}<h2 id="{{ key }}"><span class="n">{{ section_no[key] }}</span>{{ text }}</h2>{%- endmacro -%}
+{%- macro stat(n, label) -%}<div class="stat"><div class="n">{{ '–' if n is none else n }}</div><div class="l">{{ label }}</div></div>{%- endmacro -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>QA validation report · {{ s.jira_ticket or s.run_name }}</title>
+  <style>{{ css | safe }}</style>
+</head>
+<body>
+<button class="print-btn" onclick="window.print()">Print / save as PDF</button>
+<main class="page">
+  <header class="cover">
+    <div>
+      <div class="brand">{{ logo | safe }} S2T QA Agent</div>
+      <h1>QA validation report</h1>
+      <p class="sub">{{ s.run_name }}</p>
+    </div>
+    <dl class="meta">
+      <dt>Validation mode</dt><dd>{{ mode_label }}</dd>
+      {%- if s.jira_ticket %}<dt>Jira ticket</dt><dd>{{ s.jira_ticket }}</dd>{% endif %}
+      <dt>Run</dt><dd>{{ s.qa_run_id }}</dd>
+      <dt>Execution</dt><dd>{{ s.generated_for_executions | join(', ') }}</dd>
+      <dt>Executed</dt><dd>{{ executed }} · {{ duration }}</dd>
+      {%- if is_jira %}<dt>SQL version</dt><dd>{{ sql_version }}</dd>{% endif %}
+      <dt>Source files</dt><dd>{{ sources }}</dd>
+      <dt>Target file</dt><dd>{{ target }}</dd>
+    </dl>
+  </header>
+
+  <section class="verdict" style="background:{{ bg[verdict.status] }};color:{{ color[verdict.status] }}">
+    <div>
+      <div class="big">{{ verdict.title }}</div>
+      <p>{{ verdict.explanation }} {{ c.FAIL | default(0) }} of {{ total }} test cases failed · pass rate {{ pass_rate }} of the evaluated test cases.</p>
+    </div>
+  </section>
+
+  <div class="kpis">
+    {%- for k in kpis %}
+    <div class="kpi"><div class="n" style="color:{{ color.get(k.status, 'inherit') }}">{{ k.value }}</div><div class="l">{{ k.label }}</div></div>
+    {%- endfor %}
+  </div>
+  <svg class="bar" viewBox="0 0 100 14" preserveAspectRatio="none" role="img" aria-label="Result distribution">
+    {%- for seg in bar %}<rect x="{{ seg.x }}%" width="{{ seg.w }}%" height="14" fill="{{ seg.color }}"><title>{{ seg.label }}: {{ seg.n }}</title></rect>{% endfor -%}
+  </svg>
+  <div class="legend">{% for seg in bar %}<span><i style="background:{{ seg.color }}"></i>{{ seg.label }} {{ seg.n }}</span>{% endfor %}</div>
+  <p class="note">{{ selection.selected }} of {{ selection.in_pack }} test cases in the test pack were selected for this run.
+    "Not in data" means the uploaded data has no record for that situation, so the test case could not be evaluated; no data was invented.</p>
+
+  <nav class="toc"><b>Contents</b><ol>{% for key, title in sections %}<li><a href="#{{ key }}">{{ title }}</a></li>{% endfor %}</ol></nav>
+
+  {{ h2('summary', 'Execution summary') }}
+  <p class="lead">{{ basis_text }}</p>
+  <div class="stats">
+    {{ stat(total, 'Total test cases') }}{{ stat(c.PASS | default(0), 'Passed') }}{{ stat(c.FAIL | default(0), 'Failed') }}{{ stat(not_evaluable, 'Skipped / not evaluable') }}
+  </div>
+  {%- if vv_rows %}
+  <h3>Validation and verification</h3>
+  <p class="lead">Validation checks that the target data is right; verification checks that the file is built right (its structure).
+    Validation carries more weight in the weighted quality score.</p>
+  {%- if weighted.score is not none %}
+  <div class="stats">{{ stat(weighted.score ~ '%', 'Weighted quality score') }}{% for r in vv_rows %}{{ stat(r.pass_rate, r['class'] ~ ' pass rate (weight ' ~ r.weight ~ ')') }}{% endfor %}</div>
+  <p class="muted">{{ weighted.formula }}{% if weighted.note %}. {{ weighted.note }}{% endif %}</p>
+  {%- endif %}
+  {{ table(vv_rows, [('class', 'Class'), ('weight', 'Weight'), ('meaning', 'What it checks'), ('test_cases', 'Test cases'), ('PASS', 'Passed'), ('FAIL', 'Failed'),
+                     ('not_evaluated', 'Not evaluated'), ('not_covered', 'Not covered by the data'), ('pass_rate', 'Pass rate'), ('executed', 'Executed')], 'No test cases.') }}
+  <p class="muted">Pass rates, executed percentages and the weighted score count only the test cases covered by the uploaded data;
+    test cases whose situation is not in the data are listed separately and left out of these percentages.</p>
+  {%- endif %}
+  {%- if coverage_rows %}
+  <h3>Test coverage</h3>
+  {{ table(coverage_rows, [('measure', 'Coverage'), ('value', '%'), ('detail', 'Detail')], 'No coverage data.') }}
+  {%- if not_covered_by_data %}
+  <h3>Test cases not covered by the current data</h3>
+  <p class="lead">The uploaded data has no record in these situations, so these test cases were not executed and are not counted
+    in any percentage. The synthetic test data on the Not covered data tab recreates them.</p>
+  {{ table(not_covered_by_data, [('test_case', 'Test case'), ('title', 'Test scenario'), ('situation', 'Situation')], 'None.') }}
+  {%- endif %}
+  {%- endif %}
+  {%- if is_jira %}
+  {{ table(s.open_gaps, [('id', 'Open question'), ('status', 'Status'), ('description', 'Description')], 'No open requirement questions.') }}
+  {%- endif %}
+
+  {{ h2('files', 'File validation') }}
+  <p class="lead">How each uploaded file was read. The file checks in the test results turn these facts into pass/fail.</p>
+  {{ table(file_rows, [('role', 'Role'), ('file', 'File'), ('format', 'Format'), ('delimiter', 'Delimiter'), ('header', 'Header'),
+       ('size_bytes', 'Size (bytes)'), ('records', 'Records'), ('columns', 'Columns'), ('issues', 'Issues'), ('status', 'Result')], 'No files.') }}
+
+  {{ h2('schema', 'Schema comparison') }}
+  <p class="lead">Source and target columns, paired through the {{ sc.basis }}.</p>
+  <div class="stats">
+    {{ stat(sc.matched, 'Matched columns') }}{{ stat(sc.missing | length, 'Missing from target') }}{{ stat(sc.additional | length, 'Additional in target') }}{{ stat(sc.type_differences | length, 'Data type differences') }}
+  </div>
+  {{ table(sc.rows, [('target', 'Target column'), ('target_type', 'Target type'), ('source', 'Source column'), ('source_type', 'Source type'), ('result', 'Result')], 'No columns.') }}
+
+  {{ h2('results', 'Test case results') }}
+  {%- if is_jira and ac_rows %}
+  <h3>Jira acceptance criteria</h3>
+  <p class="lead">A criterion passes when every test case that applies to the uploaded data passes.</p>
+  {{ table(ac_rows, [('ac', 'AC'), ('text', 'Criterion'), ('tests', 'Tests'), ('PASS', 'Passed'), ('FAIL', 'Failed'), ('BLOCKED', 'Blocked'),
+                     ('SKIPPED', 'Not in data'), ('coverage', 'Result')], 'No acceptance criteria.', 'num') }}
+  <h3>Test cases</h3>
+  {%- endif %}
+  {%- if results %}
+  <div class="tw"><table class="results">
+    <thead><tr><th>ID</th><th>Test scenario</th><th>V&amp;V</th><th>Pos. / Neg.</th><th>Acceptance criteria</th><th>Expected result</th><th>Actual result / reason</th><th>Status</th></tr></thead>
+    <tbody>
+    {%- for r in results %}
+      <tr><td class="test_case_id">{{ r.test_case_id }}</td><td>{{ r.title }}{% if r.test_category %}<div class="muted">{{ r.test_category }}</div>{% endif %}</td>
+        <td>{{ r.vv }}</td><td>{{ r.classification }}</td><td>{{ r.acceptance }}</td><td>{{ r.expected }}</td>
+        <td>{{ r.actual }}{% if r.status != 'PASS' and r.message %}<div class="muted">{{ r.message }}</div>{% endif %}</td><td>{{ pill(r.status) }}</td></tr>
+    {%- endfor %}
+    </tbody>
+  </table></div>
+  {%- else %}<p class="muted">No test results.</p>{%- endif %}
+
+  {{ h2('data', 'Data comparison') }}
+  {%- set d = dc %}
+  {%- if d.status == 'OK' %}
+  <p class="lead">Records matched on {{ d['keys'] | join(' + ') }}: {{ d.expected_records }} expected, {{ d.target_records }} in the target.</p>
+  <div class="stats">
+    {{ stat(d.matched_records, 'Matched records') }}{{ stat(d.unmatched_records, 'Unmatched records') }}{{ stat(d.missing_target_records, 'Missing target records') }}{{ stat(d.additional_target_records, 'Additional target records') }}
+    {{ stat(d.duplicate_keys_in_target, 'Duplicate keys in target') }}{{ stat(d.duplicate_rows_in_target, 'Duplicate rows in target') }}{{ stat(d.column_level_mismatches, 'Column-level mismatches') }}{{ stat(d.record_level_mismatches, 'Records with mismatches') }}
+  </div>
+  {%- else %}
+  <p class="lead">{{ d.message or 'Record comparison was not run.' }}</p>
+  {%- endif %}
+  <p class="lead">{{ comparison_text }}</p>
+  {%- if comparison_columns %}
+  <h3>Column-level mismatches</h3>
+  {{ table(comparison_columns, [('column', 'Column'), ('compared', 'Records compared'), ('differences', 'Differences'), ('status', 'Result')], '', 'num') }}
+  <h3>Record-level mismatches</h3>
+  {%- endif %}
+  {{ table(data.column_differences, [('business_key', 'Business key'), ('column', 'Column'), ('expected', 'Expected'),
+                                     ('actual', 'Target'), ('difference', 'Difference')], 'No column differences.') }}
+
+  {{ h2('analysis', 'Failure analysis') }}
+  <p class="lead"><span class="tag fact">Result</span>comes from the deterministic checks and decides pass/fail.
+    <span class="tag ai">AI observation</span> and <span class="tag rec">Recommendation</span> are advisory and never change a result.</p>
+  {%- for f in failures_analysed %}
+  <div class="finding" style="border-left-color:{{ color[f.status] }}">
+    <h4><span class="id">{{ f.test_case_id }}</span>{{ f.title }}</h4>
+    <dl>
+      <dt>Failed validation</dt><dd>{{ pill(f.status) }} {{ f.actual_result }}</dd>
+      <dt>Failure category</dt><dd>{{ (f.category or '') | replace('_', ' ') | lower | capitalize }}{% if f.severity %} · severity {{ f.severity | lower }}{% endif %}</dd>
+      <dt>Affected columns</dt><dd>{{ f.affected_columns or '–' }}</dd>
+      <dt>Affected records</dt><dd>{{ '–' if f.affected_records is none else f.affected_records }}</dd>
+      <dt><span class="tag fact">Facts</span></dt><dd>{% for x in f.confirmed_facts or [] %}{{ x }}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</dd>
+      <dt><span class="tag ai">AI observation</span></dt><dd>{% for x in f.ai_observation %}{{ x }}{% if not loop.last %}<br>{% endif %}{% else %}None{% endfor %}</dd>
+      <dt><span class="tag rec">Recommendation</span></dt><dd>{% for x in f.ai_recommendation %}{{ x }}{% if not loop.last %}<br>{% endif %}{% else %}None{% endfor %}</dd>
+      <dt>Confirmed root cause</dt><dd>{{ f.confirmed_root_cause or 'Not established by the evidence yet: confirm with the evidence records.' }}</dd>
+    </dl>
+  </div>
+  {%- else %}
+  <p class="muted">No failures to analyse.</p>
+  {%- endfor %}
+
+  {{ h2('conclusion', 'Final QA conclusion') }}
+  <div class="conclusion" style="background:{{ bg[verdict.status] }};color:{{ color[verdict.status] }}"><b>{{ concl.title }}</b>{{ concl.text }}</div>
+
+  <section class="appendix">
+    {%- if is_jira %}
+    {{ h2('logic', 'Appendix: transformation') }}
+    <p class="lead">How each target column is built, and the approved SQL the expected target was produced with.</p>
+    {{ table(column_rules, [('target_column', 'Target column'), ('source_columns', 'Source columns'), ('rule', 'Rule'), ('provenance', 'From')]) }}
+    {%- if tr %}
+    <p class="muted">SQL v{{ tr.version }} · {{ (tr.origin or '') | replace('_', ' ') | lower }} · approval {{ (tr.approval or '') | lower }} · hash {{ (tr.content_hash or '')[:19] }}</p>
+    <pre>{{ tr.code }}</pre>
+    {%- endif %}
+    {{ h2('audit', 'Appendix: approvals') }}
+    {{ table(data.audit.approvals, [('artifact_type', 'Item'), ('version', 'Version'), ('decision', 'Decision'), ('reviewer', 'Reviewer'),
+                                   ('at', 'When'), ('reason', 'Reason')], 'No approvals recorded.') }}
+    {%- else %}
+    {{ h2('config', 'Appendix: validation configuration') }}
+    <p class="lead">The configuration saved for this run. The expected data is built from the uploaded source files: each target column is either a source column as it is,
+      or the column rule (SQL, Python or visual) written for it below. Nothing is generated by the app.</p>
+    {{ table(config_rows, [('setting', 'Setting'), ('value', 'Value')], 'No configuration saved.') }}
+    {%- endif %}
+  </section>
+
+  <footer><span>S2T QA Agent · run {{ s.qa_run_id }} · {{ mode_label | lower }} · executions {{ s.generated_for_executions | join(', ') }}</span><span>Generated {{ generated }}</span></footer>
+</main>
+</body>
+</html>
