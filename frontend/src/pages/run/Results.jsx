@@ -55,7 +55,7 @@ export default function Results() {
       <StepNav step="results" />
       <Card title="Run validation" sub={sa
         ? 'Runs the selected test cases on the uploaded files: the target file is compared directly with the source file through the saved configuration. A report covering exactly those tests is created at the end.'
-        : 'Runs the selected test cases on the uploaded files: the uploaded target is compared with the expected target the approved SQL builds from the uploaded sources. A report covering exactly those tests is created at the end.'}
+        : 'Runs the selected test cases on the uploaded files: the uploaded target is compared with the expected target the reference SQL builds from the uploaded sources. A report covering exactly those tests is created at the end.'}
         actions={<Btn className="primary" icon={running ? Loader2 : Play} busy={busy === 'run'} disabled={running || !tcs.length || (sa ? !pack?.pack_approved : !pack?.can_run)} onClick={runAll}>
           {running ? 'Running…' : `Run selected (${tcs.length})`}</Btn>}>
         {pack && <div className="small mb">{tcs.length} test cases selected. <Link to={`/runs/${runId}/tests`}>Change the selection</Link>
@@ -66,7 +66,11 @@ export default function Results() {
           <div className="tiny muted mb">Approval is optional. Not approved yet: {pack.transformation !== 'APPROVED' ? 'SQL' : ''}{pack.transformation !== 'APPROVED' && !pack.pack_approved ? ' and ' : ''}{!pack.pack_approved ? 'test pack' : ''}; the report says so.</div>}
         {latest.ACTUAL ? (['QUEUED', 'RUNNING'].includes(latest.ACTUAL.status)
           ? <span className="small row gap-s"><Loader2 size={13} className="spin" />{latest.ACTUAL.progress.done}/{latest.ACTUAL.progress.total} tests</span>
-          : <div className="row gap-s"><Badge s={latest.ACTUAL.status} /><div className="grow"><ResultBar s={latest.ACTUAL.summary} /></div></div>)
+          : <>
+            <div className="row gap-s"><Badge s={latest.ACTUAL.status} /><div className="grow"><ResultBar s={latest.ACTUAL.summary} notRun={notCovered.size} /></div></div>
+            {!sa && pack && pack.transformation !== 'APPROVED' && <div className="small mt-s"><Alert kind="warn"><b>Provisional result.</b> The reference SQL is not approved: every test compares the target with what this SQL builds, so an unreviewed SQL can make wrong data pass. <Link to={`/runs/${runId}/studio`}>Review the SQL</Link>.</Alert></div>}
+            {notCovered.size > 0 && <div className="small mt-s"><Alert kind="info">{notCovered.size} of {allTcs.filter(t => t.selected !== false).length} selected test cases were not run because the uploaded data has no record in their situation, so this result does not cover them. <Link to={`/runs/${runId}/not-covered`}>Not covered data</Link>.</Alert></div>}
+          </>)
           : <span className="small muted">Not run yet</span>}
         <label className="row gap-s small mt"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} />Run again even if nothing changed (otherwise the previous identical results are reused)</label>
       </Card>

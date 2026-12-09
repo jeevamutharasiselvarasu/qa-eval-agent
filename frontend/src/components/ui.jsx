@@ -51,14 +51,14 @@ export function Stat({ label, value, color, sub }) {
   )
 }
 
-export function ResultBar({ s }) {
+export function ResultBar({ s, notRun = 0 }) {
   if (!s || !s.total) return <span className="muted small">—</span>
   return (
     <div style={{ minWidth: 120 }}>
       <div className="bar">
         {['PASS', 'FAIL', 'BLOCKED', 'ERROR', 'SKIPPED', 'NOT_EXECUTED'].map(k => s[k] ? <span key={k} title={`${k}: ${s[k]}`} style={{ width: `${(100 * s[k]) / s.total}%`, background: STATUS_COLORS[k] }} /> : null)}
       </div>
-      <div className="tiny muted mt-s">{s.PASS || 0} pass · {s.FAIL || 0} fail · {s.BLOCKED || 0} blocked{s.ERROR ? ` · ${s.ERROR} error` : ''}</div>
+      <div className="tiny muted mt-s">{s.PASS || 0} pass · {s.FAIL || 0} fail · {s.BLOCKED || 0} blocked{s.ERROR ? ` · ${s.ERROR} error` : ''}{notRun ? ` · ${notRun} not run (not covered by the data)` : ''}</div>
     </div>
   )
 }

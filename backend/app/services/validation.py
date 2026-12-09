@@ -533,6 +533,10 @@ PROPERTY_SQL = {  # property: (violation predicate, what every value must be)
         "whole numbers of 0 or more",
     ),
     "MAX_LENGTH": ("LENGTH({v}) > {a}", "at most {a} characters long"),
+    "MAX_DIGITS": (
+        "{c} IS NOT NULL AND TRY_CAST({c} AS DOUBLE) IS NOT NULL AND ABS(TRY_CAST({c} AS DOUBLE)) >= POWER(10, {a})",
+        "within the declared precision (at most {a} digit(s) before the decimal point)",
+    ),
     "NOT_BLANK": ("{c} IS NULL OR TRIM({v}) = ''", "non-null and not blank"),
 }
 TYPES = {  # expected data type -> DuckDB type used for the conversion test
@@ -571,6 +575,30 @@ def check_value_property(ctx: ValidationContext, spec: dict) -> CheckOutcome:
         pred = f"{q(c)} IS NOT NULL AND NOT regexp_full_match({v}, {lit(str(a))})"
         what = f"matching the pattern {a}"
     elif prop == "DATE_FORMAT":
+        typ = _family(ctx.cols(t)[c])
+        if typ == "temporal":  # already read as dates: compare how the file writes them (recorded at upload)
+            info = ctx.files.get(t) or {}
+            if info.get("format") in ("xlsx", "xls", "json", "parquet"):
+                return CheckOutcome(
+                    "PASS",
+                    f"dates as {a}",
+                    "typed dates",
+                    f"{c} holds typed dates in a {info['format'].upper()} file; no text format applies",
+                    {"violations": 0},
+                )
+            key = "timestamp_format" if ctx.cols(t)[c].upper().startswith("TIMESTAMP") else "date_format"
+            got = info.get(key)
+            if not got:
+                raise CheckError(f"The written date format of the {_file_label(t)} was not recorded; upload it again")
+            want = str(a)
+            same = got == want or (key == "timestamp_format" and got.startswith(want))
+            return CheckOutcome(
+                "PASS" if same else "FAIL",
+                f"dates written as {want}",
+                f"written as {got}",
+                f"{c} is written as {want} in the file" if same else f"{c} is written as {got} in the file; {want} is required",
+                {"violations": 0 if same else 1, "file_format": got},
+            )
         pred = f"{q(c)} IS NOT NULL AND TRIM({v}) <> '' AND try_strptime({v}, {lit(str(a))}) IS NULL"
         what = f"dates written as {a}"
     elif prop == "RANGE":
@@ -989,3 +1017,263 @@ def check_row_rule(ctx: ValidationContext, spec: dict) -> CheckOutcome:
         names,
         rows,
     )
+
+
+# ------------------------------------------------------------------ verification: target structure vs the expected target
+def check_schema_expected(ctx: ValidationContext, spec: dict) -> CheckOutcome:
+    """Target columns compared with the expected target's columns: count, missing, extra, exact names, order, types."""
+    aspect = spec["aspect"]
+    ign = {c.upper() for c in spec.get("ignore") or []}
+    e = {k: v for k, v in ctx.cols("expected").items() if k.upper() not in ign}
+    a = {k: v for k, v in ctx.cols("actual").items() if k.upper() not in ign}
+    eu, au = {k.upper(): k for k in e}, {k.upper(): k for k in a}
+
+    def out(ok, exp, act, msg_ok, msg_bad, metrics, cols=(), rows=()):
+        return CheckOutcome("PASS" if ok else "FAIL", exp, act, msg_ok if ok else msg_bad, metrics, list(cols), list(rows))
+
+    if aspect == "count":
+        return out(
+            len(e) == len(a),
+            f"{len(e)} columns",
+            f"{len(a)} columns",
+            f"The target has {len(a)} columns, as expected",
+            f"The expected target has {len(e)} column(s), the target file has {len(a)}",
+            {"expected_columns": len(e), "target_columns": len(a)},
+        )
+    if aspect == "missing":
+        miss = [e[k] for k in [x.upper() for x in e] if k not in au]
+        return out(
+            not miss,
+            "every expected column present",
+            f"{len(miss)} missing",
+            f"All {len(e)} expected columns are in the target file",
+            f"{len(miss)} expected column(s) are not in the target file: {', '.join(miss)[:400]}",
+            {"missing": len(miss)},
+            ["issue", "column"],
+            [{"issue": "MISSING_IN_TARGET", "column": c} for c in miss],
+        )
+    if aspect == "extra":
+        extra = [a[k] for k in [x.upper() for x in a] if k not in eu]
+        return out(
+            not extra,
+            "no unexpected columns",
+            f"{len(extra)} unexpected",
+            "The target file has no unexpected columns",
+            f"{len(extra)} column(s) in the target file are not expected: {', '.join(extra)[:400]}",
+            {"unexpected": len(extra)},
+            ["issue", "column"],
+            [{"issue": "UNEXPECTED_IN_TARGET", "column": c} for c in extra],
+        )
+    if aspect == "names":
+        rows = [{"column": c, "found": au[c.upper()], "issue": "CASE_DIFFERS"} for c in e if c.upper() in au and au[c.upper()] != c]
+        return out(
+            not rows,
+            "column names spelled exactly as expected",
+            f"{len(rows)} different",
+            "Every column name is spelled exactly as expected (including upper / lower case)",
+            f"{len(rows)} column name(s) differ in case: " + ", ".join(f"{r['column']} (found as {r['found']})" for r in rows)[:400],
+            {"different": len(rows)},
+            ["column", "found", "issue"],
+            rows,
+        )
+    if aspect == "order":
+        want = [c for c in e if c.upper() in au]
+        have = [c for c in a if c.upper() in eu]
+        rows = [
+            {"position": i + 1, "expected": w, "actual": h}
+            for i, (w, h) in enumerate(zip(want, have, strict=False))
+            if w.upper() != h.upper()
+        ]
+        return out(
+            not rows,
+            ", ".join(want)[:300],
+            ", ".join(have)[:300],
+            "The columns are in the expected order",
+            f"{len(rows)} column position(s) differ from the expected order",
+            {"out_of_order": len(rows)},
+            ["position", "expected", "actual"],
+            rows,
+        )
+    if aspect == "types":
+        rows = [
+            {"column": au[k.upper()], "expected_type": e[k], "target_type": a[au[k.upper()]]}
+            for k in e
+            if k.upper() in au and _family(e[k]) != _family(a[au[k.upper()]])
+        ]
+        return out(
+            not rows,
+            ", ".join(f"{k}:{_family(v)}" for k, v in e.items())[:300],
+            ", ".join(f"{k}:{_family(v)}" for k, v in a.items())[:300],
+            "Every column has the expected data type",
+            f"{len(rows)} column(s) have a different data type: "
+            + ", ".join(f"{r['column']} ({_family(r['target_type'])}, expected {_family(r['expected_type'])})" for r in rows)[:400],
+            {"type_differences": len(rows)},
+            ["column", "expected_type", "target_type"],
+            rows,
+        )
+    raise CheckError(f"Unknown schema check {aspect}")
+
+
+_CAST = {"numeric": "DOUBLE", "temporal": "TIMESTAMP", "boolean": "BOOLEAN"}
+INTEGER_TYPES = {"TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT"}
+
+
+def check_column_type(ctx: ValidationContext, spec: dict) -> CheckOutcome:
+    """Every value of a target column is valid for the data type of the expected column (numbers, dates, booleans)."""
+    col = spec["column"]
+    ec, ac = ctx.col("expected", col), ctx.col("actual", col)
+    if not ac:
+        raise CheckError(f"Column {col} is not in the target file")
+    if not ec:
+        raise CheckError(f"Column {col} is not in the expected data")
+    et, at = ctx.cols("expected")[ec], ctx.cols("actual")[ac]
+    fam = _family(et)
+    total = ctx.one("SELECT COUNT(*) FROM actual")[0]
+    if fam == "string":
+        return CheckOutcome(
+            "PASS", "text", f"{at}", f"{ac} is a text column: every value is valid", {"violations": 0, "rows": total, "expected_type": et}
+        )
+    v = f"CAST({q(ac)} AS VARCHAR)"
+    pred = f"{q(ac)} IS NOT NULL AND TRIM({v}) <> '' AND TRY_CAST({q(ac)} AS {_CAST[fam]}) IS NULL"
+    integer = et.split("(")[0].upper() in (
+        "TINYINT",
+        "SMALLINT",
+        "INTEGER",
+        "BIGINT",
+        "HUGEINT",
+        "UTINYINT",
+        "USMALLINT",
+        "UINTEGER",
+        "UBIGINT",
+    )
+    if integer:
+        d = f"TRY_CAST({v} AS DOUBLE)"
+        pred = f"({pred}) OR ({d} IS NOT NULL AND {d} <> FLOOR({d}))"
+    what = "whole numbers" if integer else {"numeric": "numbers", "temporal": "dates / timestamps", "boolean": "true / false values"}[fam]
+    n = ctx.one(f"SELECT COUNT(*) FROM actual WHERE {pred}")[0]
+    names, rows = ctx.rows(f"SELECT * FROM actual WHERE {pred} LIMIT {ctx.max_rows}")
+    return CheckOutcome(
+        "PASS" if n == 0 else "FAIL",
+        f"{what} ({et})",
+        f"{n} invalid value(s), read as {at}",
+        f"All {total} values of {ac} are valid {what}" if n == 0 else f"{n} of {total} values of {ac} are not valid {what} ({et})",
+        {"violations": n, "rows": total, "expected_type": et, "target_type": at},
+        names,
+        rows,
+    )
+
+
+def check_null_count(ctx: ValidationContext, spec: dict) -> CheckOutcome:
+    """Null (and blank) values of a target column compared with the expected data: none when none are expected,
+    otherwise the same number."""
+    col = spec["column"]
+    ec, ac = ctx.col("expected", col), ctx.col("actual", col)
+    if not ac:
+        raise CheckError(f"Column {col} is not in the target file")
+    if not ec:
+        raise CheckError(f"Column {col} is not in the expected data")
+
+    def nulls(t, c):
+        return ctx.one(f"SELECT COUNT(*) FROM {t} WHERE {q(c)} IS NULL OR TRIM(CAST({q(c)} AS VARCHAR)) = ''")[0]
+
+    ne, na = nulls("expected", ec), nulls("actual", ac)
+    pred = f"{q(ac)} IS NULL OR TRIM(CAST({q(ac)} AS VARCHAR)) = ''"
+    names, rows = ctx.rows(f"SELECT * FROM actual WHERE {pred} LIMIT {ctx.max_rows}") if na and na != ne else ([], [])
+    if ne == 0:
+        msg_ok, msg_bad = f"{ac} has no null or blank values", f"{ac} has {na} null or blank value(s); none are expected"
+    else:
+        msg_ok = f"{ac} has {na} null or blank value(s), the same as expected"
+        msg_bad = f"{ac} has {na} null or blank value(s); {ne} expected (difference {na - ne:+d})"
+    return CheckOutcome(
+        "PASS" if na == ne else "FAIL",
+        f"{ne} null / blank",
+        f"{na} null / blank",
+        msg_ok if na == ne else msg_bad,
+        {"expected_nulls": ne, "actual_nulls": na, "difference": na - ne},
+        names,
+        rows,
+    )
+
+
+def check_contract_schema(ctx: ValidationContext, spec: dict) -> CheckOutcome:
+    """Target columns compared with the columns of the target data contract: count, missing, extra, exact names, order."""
+    aspect, want = spec["aspect"], list(spec["columns"])
+    have = list(ctx.cols("actual"))
+    wu, hu = {c.upper(): c for c in want}, {c.upper(): c for c in have}
+    src = spec.get("source") or "the data contract"
+
+    def out(ok, exp, act, msg_ok, msg_bad, metrics, cols=(), rows=()):
+        return CheckOutcome("PASS" if ok else "FAIL", exp, act, msg_ok if ok else msg_bad, metrics, list(cols), list(rows))
+
+    if aspect == "count":
+        return out(
+            len(want) == len(have),
+            f"{len(want)} columns",
+            f"{len(have)} columns",
+            f"The target has the {len(have)} columns of the data contract",
+            f"The data contract ({src}) has {len(want)} column(s), the target file has {len(have)}",
+            {"contract_columns": len(want), "target_columns": len(have)},
+        )
+    if aspect == "missing":
+        miss = [c for c in want if c.upper() not in hu]
+        return out(
+            not miss,
+            "every contract column present",
+            f"{len(miss)} missing",
+            f"All {len(want)} contract columns are in the target file",
+            f"{len(miss)} contract column(s) are not in the target file: {', '.join(miss)[:400]}",
+            {"missing": len(miss)},
+            ["issue", "column"],
+            [{"issue": "MISSING_IN_TARGET", "column": c} for c in miss],
+        )
+    if aspect == "extra":
+        extra = [c for c in have if c.upper() not in wu]
+        return out(
+            not extra,
+            "no columns outside the contract",
+            f"{len(extra)} unexpected",
+            "The target file has no columns outside the data contract",
+            f"{len(extra)} column(s) in the target file are not in the data contract: {', '.join(extra)[:400]}",
+            {"unexpected": len(extra)},
+            ["issue", "column"],
+            [{"issue": "NOT_IN_CONTRACT", "column": c} for c in extra],
+        )
+    if aspect == "names":
+        rows = [{"column": c, "found": hu[c.upper()], "issue": "CASE_DIFFERS"} for c in want if c.upper() in hu and hu[c.upper()] != c]
+        return out(
+            not rows,
+            "names exactly as in the contract",
+            f"{len(rows)} different",
+            "Every column name is spelled exactly as in the data contract",
+            f"{len(rows)} column name(s) differ in case: " + ", ".join(f"{r['column']} (found as {r['found']})" for r in rows)[:400],
+            {"different": len(rows)},
+            ["column", "found", "issue"],
+            rows,
+        )
+    if aspect == "order":
+        w = [c for c in want if c.upper() in hu]
+        h = [c for c in have if c.upper() in wu]
+        rows = [
+            {"position": i + 1, "expected": a, "actual": b} for i, (a, b) in enumerate(zip(w, h, strict=False)) if a.upper() != b.upper()
+        ]
+        return out(
+            not rows,
+            ", ".join(w)[:300],
+            ", ".join(h)[:300],
+            "The columns are in the data contract's order",
+            f"{len(rows)} column position(s) differ from the data contract",
+            {"out_of_order": len(rows)},
+            ["position", "expected", "actual"],
+            rows,
+        )
+    raise CheckError(f"Unknown contract check {aspect}")
+
+
+CHECKS.update(
+    {
+        "SCHEMA_EXPECTED": check_schema_expected,
+        "COLUMN_TYPE": check_column_type,
+        "NULL_COUNT": check_null_count,
+        "CONTRACT_SCHEMA": check_contract_schema,
+    }
+)

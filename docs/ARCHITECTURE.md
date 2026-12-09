@@ -83,6 +83,24 @@ source renamed to the target for standalone runs) and runs the not-covered tests
 report which ones it recreates. `POST /api/runs/{id}/synthetic-data` returns the summary; `GET …/download` a zip with
 only `sources/` and `target/` CSV files.
 
+### Verification and the target data contract
+Verification tests (group VER in Jira runs; FILE, SCH, REC, TYPE, NULL, DQ and CON in standalone runs) check the
+structure of the target file: file facts recorded at upload (`FILE_CHECK`, including the written date format sniffed
+from CSVs), `ROW_COUNT`, schema against the expected target (`SCHEMA_EXPECTED`: count, missing, extra, names, order,
+types), the values' data type per column (`COLUMN_TYPE`), null / blank counts per column (`NULL_COUNT`), keys and
+duplicate rows. `services/contract.py` reads an optional target data contract (CSV / Excel schema sheet, or
+`CREATE TABLE` through sqlglot, trying several dialects) into `QARun.target_contract`; when present, `test_specs`
+replaces the inferred schema and type checks with `CONTRACT_SCHEMA` and `VALUE_PROPERTY` checks (`CASTABLE`,
+`MAX_LENGTH`, `MAX_DECIMALS`, `MAX_DIGITS`, `NOT_NULL`, `ALLOWED_VALUES`, `DATE_FORMAT`) flagged `contract: true`,
+which `coverage.vv_class` always counts as verification. The contract is part of both pack bases (only when set, so
+existing packs stay current), and `contract.semantics` stops the same check (key unique, never null, declared type)
+from being generated twice: verification is generated last, so acceptance-criterion and logic tests win.
+
+### Verdict caveats
+`reports.verdict_caveats` adds `provisional` (Jira run whose TRANSFORMATION approval is not current), `caveats` and
+`not_covered` to the report summary. The HTML banner, the Excel summary, the QA report page and the Results step
+show them; a provisional pass renders amber with the title "Passed (provisional)".
+
 ### Approvals and invalidation
 Each artifact (REQUIREMENTS, DATASETS, MAPPINGS, TRANSFORMATION, TEST_CASES, EXECUTION_SETTINGS) is
 hashed. An approval is valid only while the current hash equals the approved hash. Any edit, such as a code

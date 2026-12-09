@@ -47,7 +47,11 @@ def _pct(n: int, d: int) -> str:
 
 
 def verdict(data: dict) -> tuple[str, str, str]:
-    return VERDICT.get(data["summary"]["overall"], (data["summary"]["overall"], "", "SKIPPED"))
+    s = data["summary"]
+    title, text, st = VERDICT.get(s["overall"], (s["overall"], "", "SKIPPED"))
+    if s.get("provisional") and s["overall"].startswith("PASS"):
+        title, st = title + " (provisional)", "BLOCKED"  # amber: not a confirmed pass
+    return title, text, st
 
 
 def ac_rows(data: dict) -> list[dict]:
@@ -244,7 +248,7 @@ def vv_rows(data: dict) -> list[dict]:
             {
                 "class": c["label"],
                 "weight": f"{w[cls]}%" if cls in w else "–",
-                "meaning": "Is the target file built right? (file, schema, counts, keys, duplicates, data types)"
+                "meaning": "Is the file built right? (file checks, row count, schema, column names, data types, nulls, keys, duplicates)"
                 if cls == "VERIFICATION"
                 else "Is the data right? (values, records, business rules, edge cases, statistics)",
                 "test_cases": c["test_cases"],
@@ -447,6 +451,8 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
         ("Run", s["qa_run_id"]),
         ("Executed", (s.get("execution_date") or "")[:16].replace("T", " ") + (f" ({dur:.1f} s)" if dur is not None else "")),
         ("Pass percentage", f"{s['pass_percentage']}% of evaluated test cases" if s.get("pass_percentage") is not None else "–"),
+        ("Not covered by the data (not run)", (s.get("not_covered") or {}).get("count", 0)),
+        ("Limits of this result", " ".join(s.get("caveats") or []) or "None"),
         ("Conclusion", (data.get("conclusion") or {}).get("text", "")),
         ("Generated", (generated_at or datetime.now(UTC)).strftime("%Y-%m-%d %H:%M UTC")),
         ("Executions", ", ".join(s["generated_for_executions"])),

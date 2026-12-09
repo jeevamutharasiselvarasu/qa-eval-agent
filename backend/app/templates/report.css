@@ -13,6 +13,7 @@ h1 { font-size:28px; margin:10px 0 2px; letter-spacing:-.01em }
 .verdict { display:flex; gap:18px; align-items:center; border-radius:10px; padding:18px 22px; margin:26px 0 18px }
 .verdict .big { font-size:22px; font-weight:700 }
 .verdict p { margin:2px 0 0; color:var(--ink2) }
+.verdict p.caveat { margin-top:8px; font-weight:600; color:inherit }
 .kpis { display:grid; grid-template-columns:repeat(6,1fr); gap:10px; margin:10px 0 8px }
 .kpi { border:1px solid var(--line); border-radius:10px; padding:12px 14px }
 .kpi .n { font-size:24px; font-weight:700; font-variant-numeric:tabular-nums }

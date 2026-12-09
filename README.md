@@ -219,7 +219,9 @@ discount or filters after the LEFT JOIN, the matching edge-case tests fail. To c
 doesn't contain, add such records to the source extract and the developer's target.
 
 **Verification, validation and coverage.** Every test case is either **Verification** (is the target file built
-right? file, schema, record count, keys, duplicates, data types) or **Validation** (is the data right? values,
+right? file checks, row count, schema: column count, missing / unexpected columns, exact column names, order and
+data types; the data type of every column's values; null values per column compared with the expected data; key
+uniqueness, null keys and duplicate rows) or **Validation** (is the data right? values,
 missing and extra records, business rules, edge cases, statistics, your rules); edge-case tests are always
 validation. The Test cases and Results steps group the tests this way by default (switch to acceptance-criteria
 groups or categories with *Group by*) and can filter one class. A **Test coverage** panel shows:
@@ -233,6 +235,22 @@ Validation carries more weight: the **weighted quality score** is 70% × validat
 pass rate by default. Change the weight with **Weights** on the coverage panel (validation 50–100%, verification
 gets the rest; `PUT /api/runs/{id}/vv-weights`). It only affects the score, never the test cases, results or
 approvals. Validation is listed first everywhere.
+
+**Target data contract (optional, both modes).** On the **Data files** tab, upload the agreed structure of the target
+table: a schema sheet (CSV or Excel with the columns `column`, `data_type`, and optionally `nullable`, `primary_key`,
+`allowed_values` (separated by `|`), `format`, `length`, `precision`, `scale`; **Template** downloads an example) or a
+`CREATE TABLE` script (SQL Server, Snowflake, Oracle, PostgreSQL, MySQL, BigQuery or Databricks spelling). Verification
+then checks the target file against it: column count, missing and unexpected columns, exact names and order, declared
+data types (`INTEGER`, `DECIMAL(12,2)`, `VARCHAR(50)`, `DATE`, `TIMESTAMP`, `BOOLEAN`), text length, decimal places and
+precision, NOT NULL, primary key uniqueness, allowed values and the written date format. These checks replace the
+schema and type checks inferred from the expected target, so a wrong SQL no longer decides the structure. The test pack
+is rebuilt when the contract is uploaded, replaced or removed. Examples: `sample_data/contracts/`.
+
+**Trusting the verdict.** The result states what limits it, next to the pass/fail figures on the Results step and at
+the top of the report: **Provisional** when the reference SQL is not approved (every test compares the target with
+what that SQL builds), and how many test cases were **not run** because the data does not cover them. A provisional
+pass is shown in amber, never as a confirmed pass. The same check is never generated twice (for example the key's
+uniqueness from an acceptance criterion and from the GROUP BY), so the counts and pass rates are not inflated.
 
 **Deleting runs.** On **Run history**, delete one run with its bin icon, or tick several runs (or the header box)
 and click **Delete selected**. A confirmation lists the runs first. Deleting removes the run with its uploaded files,
@@ -342,7 +360,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 394 passed
+.\.venv\Scripts\python -m pytest -q                      :: everything: 407 passed
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -354,7 +372,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 68 passed
+npm test              :: 71 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

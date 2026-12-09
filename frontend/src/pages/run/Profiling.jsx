@@ -5,9 +5,10 @@ import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, DataTable, Empty, Loading, Modal, useAction, useLoad, useToast } from '../../components/ui.jsx'
 import BlobPath, { StoragePath, blobName } from '../../components/BlobPath.jsx'
 import { FileOptions, appendOpts, headerDoubtful, isExcel, optsOf, readSummary } from '../../components/FileOptions.jsx'
+import DataContract from '../../components/DataContract.jsx'
 
 export default function Profiling() {
-  const { runId, run, reload: reloadRun } = useRun()
+  const { runId, run, reload: reloadRun, meta } = useRun()
   const [profiles, reload] = useLoad(() => api.get(`/runs/${runId}/profiles`), [runId])
   const [preview, setPreview] = useState(null)
   const [adding, setAdding] = useState(null) // { role: 'sources' | 'target', from: 'file' | 'blob', file, opts }
@@ -122,6 +123,7 @@ export default function Profiling() {
           <Btn className="primary" icon={RefreshCw} busy={busy === 'rr'} onClick={reread}>Read the file again</Btn></div>
         <div className="tiny muted mt-s">The stored file is read again with these options; nothing is uploaded. {sa ? 'The saved configuration is kept when its columns still fit, and the test pack is rebuilt.' : 'The requirements are re-checked.'} If the file cannot be read this way, the current version is kept.</div>
       </Modal>}
+      <DataContract runId={runId} canEdit={meta?.role !== 'viewer'} onChange={reloadRun} />
       {preview && <Modal title={`Preview · ${preview.d.alias}`} onClose={() => setPreview(null)}><DataTable columns={preview.data.columns} rows={preview.data.rows} /></Modal>}
     </div>
   )

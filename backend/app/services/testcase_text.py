@@ -37,6 +37,8 @@ def _prop(v: dict) -> str:
         return f"at most {a} characters long"
     if p == "CASTABLE":
         return f"valid {str(a).lower()} values"
+    if p == "MAX_DIGITS":
+        return f"within the declared precision (at most {a} digit(s) before the decimal point)"
     if p == "REGEX":
         return f"matching the pattern {a}"
     if p == "DATE_FORMAT":
@@ -116,6 +118,27 @@ def _acceptance(v: dict) -> str:
             "order": "0 target columns are in a different position than their source columns.",
             "types": "0 column pairs have a target data type different from the source (or configured) type.",
         }.get(v.get("aspect"), "The schema check finds 0 differences.")
+    if t == "SCHEMA_EXPECTED":
+        return {
+            "count": "The number of target columns equals the number of expected columns.",
+            "missing": "0 expected columns are absent from the target file.",
+            "extra": "0 columns in the target file are not expected.",
+            "names": "0 column names are written differently (upper / lower case) than expected.",
+            "order": "0 columns are in a different position than in the expected target.",
+            "types": "0 columns have a data type family different from the expected column.",
+        }.get(v.get("aspect"), "The schema check finds 0 differences.")
+    if t == "CONTRACT_SCHEMA":
+        return {
+            "count": f"The target file has the {len(v.get('columns') or [])} columns of the data contract.",
+            "missing": "0 data-contract columns are absent from the target file.",
+            "extra": "0 columns in the target file are outside the data contract.",
+            "names": "0 column names are written differently (upper / lower case) than in the data contract.",
+            "order": "0 columns are in a different position than in the data contract.",
+        }.get(v.get("aspect"), "The contract check finds 0 differences.")
+    if t == "COLUMN_TYPE":
+        return f"0 values of {v.get('column')} in the target file are invalid for the data type of the expected column."
+    if t == "NULL_COUNT":
+        return f"The number of null or blank {v.get('column')} values in the target equals the number in the expected data."
     if t == "AGGREGATE_MATCH":
         what = "non-null count, distinct count, sum, minimum and maximum" if v.get("numeric") else "non-null count and distinct count"
         tol = f" (numbers within ±{v['tolerance']} per record)" if v.get("tolerance") else ""
@@ -157,6 +180,10 @@ def steps(v: dict, mode: str) -> list[str]:
         "RECON_MISSING": f"Look up every expected record in the target file by {_keys(v)}",
         "RECON_EXTRA": f"Look up every target record in the expected data by {_keys(v)}",
         "ROW_COUNT": "Count the records of the expected data and of the target file",
+        "CONTRACT_SCHEMA": f"Compare the columns of the target file with the data contract ({v.get('aspect')})",
+        "SCHEMA_EXPECTED": f"Compare the columns of the target file with the expected target ({v.get('aspect')})",
+        "COLUMN_TYPE": f"Convert every {v.get('column')} value of the target file to the expected column's data type",
+        "NULL_COUNT": f"Count the null or blank {v.get('column')} values in the expected data and in the target file",
         "AGGREGATE_MATCH": f"Compute the statistics of {v.get('column')} on both sides",
         "ROW_RULE": "Evaluate the condition on every record of the target file",
     }.get(t, f"Check {_table(v.get('table'))} ({t})")

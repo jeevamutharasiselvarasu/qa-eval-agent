@@ -6,7 +6,7 @@ import { Btn, Card, Loading, ResultBar, useAction, useLoad } from '../../compone
 export const VV_ORDER = ['VALIDATION', 'VERIFICATION'] // validation first: it carries more weight
 export const VV = {
   VERIFICATION: { label: 'Verification', short: 'Verif.', icon: ShieldCheck, color: '#4054d6', bg: '#eef0fd',
-    text: 'Is the target file built right? File, schema, record count, keys, duplicates and data types.' },
+    text: 'Is the target file built right? File checks, row count, schema (column count, column names, order), data types, null values, keys and duplicates.' },
   VALIDATION: { label: 'Validation', short: 'Valid.', icon: Database, color: '#0f7b63', bg: '#e6f5f0',
     text: 'Is the data right? Values, missing and extra records, business rules, edge cases, statistics and your rules.' },
 }

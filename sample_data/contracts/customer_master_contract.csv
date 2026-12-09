@@ -1,0 +1,6 @@
+column,data_type,nullable,primary_key,allowed_values,format
+CUSTOMER_ID,VARCHAR(10),N,Y,,
+CUSTOMER_NAME,VARCHAR(100),N,N,,
+SEGMENT,VARCHAR(20),N,N,RETAIL|CORPORATE|SME,
+NET_AMOUNT,DECIMAL(12,2),N,N,,
+TXN_COUNT,INTEGER,N,N,,

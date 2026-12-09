@@ -45,7 +45,9 @@ def test_logic_tests_are_generated_from_the_sql_and_catch_target_defects(client)
     assert all(t["id"].startswith("TC-TL-") and t["ac_ids"] == [] for t in tl.values())
     assert "CUSTOMER_NAME is upper-case in the uploaded target" in tl
     assert any("LEFT JOIN keeps every customers record" in k for k in tl)
-    assert any("one row per CUSTOMER_ID" in k for k in tl)
+    # "one row per CUSTOMER_ID" (GROUP BY) is the acceptance criterion's key test already: not generated twice
+    assert not any("one row per CUSTOMER_ID" in k for k in tl)
+    assert any(t["validation"] == {"type": "KEY_UNIQUE", "table": "actual", "columns": ["CUSTOMER_ID"]} and t["ac_ids"] for t in tcs)
     assert any("NET_AMOUNT has at most 2 decimal" in k for k in tl)
     assert all("Derived from the SQL" in t["rationale"] for t in tl.values())
     pack = client.get(f"/api/runs/{rid}/test-pack").json()

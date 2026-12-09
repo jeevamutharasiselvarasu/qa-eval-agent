@@ -238,6 +238,28 @@ def schema_comparison(db: Session, run: QARun, expected: Dataset | None, target:
     }
 
 
+def verdict_caveats(db: Session, run: QARun, st: dict, tv, ran: set[str], in_pack: int) -> tuple[dict, bool]:
+    """What limits the verdict, stated next to it: an unreviewed reference SQL and test cases the data did not cover."""
+    notes, provisional = [], False
+    if run.mode != "STANDALONE" and ran:
+        if st.get("TRANSFORMATION", {}).get("status") != "APPROVED":
+            provisional = True
+            v = f" v{tv.version}" if tv else ""
+            notes.append(
+                f"Provisional: the reference SQL{v} is not approved. Every result compares the target with what this SQL "
+                "builds, so an unreviewed SQL can make wrong data pass. Have an approver review it on the SQL step."
+            )
+        elif st.get("TEST_CASES", {}).get("status") != "APPROVED":
+            notes.append("The test pack is not approved yet (optional sign-off).")
+    nc = [i["test_case"] for i in coverage_svc.data_coverage(db, run)["not_covered"]] if ran else []
+    if nc:
+        notes.append(
+            f"{len(nc)} of {in_pack} test case(s) were not run because the uploaded data has no record in their situation; "
+            f"this result covers the {len(ran)} that ran. See the Not covered data tab for synthetic data that recreates them."
+        )
+    return {"notes": notes, "not_covered": {"count": len(nc), "test_cases": nc}}, provisional
+
+
 def conclusion(summary: dict, results: list[dict]) -> dict:
     """Final status, decided only by the deterministic results."""
     overall, c = summary["overall"], summary["counts"]
@@ -260,6 +282,8 @@ def conclusion(summary: dict, results: list[dict]) -> dict:
         title, text = "Not run", "No finished execution."
     if c.get("SKIPPED"):
         text += f" {c['SKIPPED']} test case(s) were not evaluable because the uploaded data has no matching records (no data was invented)."
+    if summary.get("provisional") and overall.startswith("PASS"):
+        title += " (provisional)"
     return {
         "status": overall,
         "title": title,
@@ -342,6 +366,7 @@ def collect(db: Session, run: QARun, execution_ids: list[str] | None = None) -> 
         for a in db.scalars(select(Approval).where(Approval.run_id == run.id).order_by(Approval.created_at))
     ]
     tv = versions.get(execs[0].transformation_version_id) if execs else None
+    caveats, provisional = verdict_caveats(db, run, st, tv, {r.test_case_id for r in results}, len(tcs))
     data = {
         "report_schema_version": "2.0",
         "summary": {
@@ -383,6 +408,9 @@ def collect(db: Session, run: QARun, execution_ids: list[str] | None = None) -> 
             },
             "counts": tot,
             "overall": overall,
+            "provisional": provisional,
+            "caveats": caveats["notes"],
+            "not_covered": caveats["not_covered"],
             "open_gaps": [{"id": g.id, "status": g.status, "description": g.description} for g in gaps if g.status in ("OPEN", "BLOCKED")],
         },
         "traceability": build_traceability(db, run, ex_ids),

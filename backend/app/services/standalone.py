@@ -49,6 +49,9 @@ GROUPS = {  # group code -> category shown in the UI and the report
     "REC": "Record comparison",
     "COL": "Column comparison",
     "DQ": "Data quality",
+    "TYPE": "Data type",
+    "NULL": "Null check",
+    "CON": "Data contract",
     "RULE": "User rules",
     "STAT": "Statistical validation",
 }
@@ -515,6 +518,7 @@ def rule_text(p: dict) -> str:
 class _Pack:
     def __init__(self, run: QARun):
         self.run, self.out, self.n = run, [], {}
+        self.covered: set[tuple] = set()  # what earlier tests already check (key unique, never null, declared type)
 
     def add(
         self,
@@ -528,13 +532,21 @@ class _Pack:
         priority: str = "P2",
         blocked: str | None = None,
         description: str = "",
+        category: str | None = None,
     ):
+        from .contract import semantics
+
+        gives, redundant_if = semantics(v)
+        if not v.get("scope") and redundant_if and redundant_if <= self.covered:
+            return None  # the same check already exists
+        if not v.get("scope"):
+            self.covered |= gives
         self.n[group] = self.n.get(group, 0) + 1
         tc = TestCase(
             id=f"TC-{group}-{self.n[group]:02d}",
             run_id=self.run.id,
             track="ACTUAL",
-            category=GROUPS[group],
+            category=category or GROUPS[group],
             test_type=test_type,
             basis="STANDALONE",
             title=title,
@@ -764,6 +776,39 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
         priority="P1",
         blocked=no_key,
     )
+    # --- the target data contract, when there is one (verification against the agreed structure)
+    if run.target_contract:
+        from .contract import test_specs
+
+        for t in test_specs(run.target_contract):
+            b.add(
+                "CON",
+                t["test_type"],
+                t["title"],
+                t["validation"],
+                expected=t["expected"],
+                severity=t["severity"],
+                priority=t["priority"],
+                category=t["category"],
+            )
+        b.covered |= {("TYPE", c["name"].upper()) for c in run.target_contract["columns"]}  # declared types replace inferred ones
+    # --- data type and null values of every compared column (verification)
+    for p in pairs:
+        b.add(
+            "TYPE",
+            "POSITIVE",
+            f"Every {p['target']} value has the data type of the source column {rule_text(p)}",
+            {"type": "COLUMN_TYPE", "column": p["target"]},
+            expected="0 invalid values",
+        )
+    for p in pairs:
+        b.add(
+            "NULL",
+            "NEGATIVE",
+            f"{p['target']} has as many null or blank values as the source column {rule_text(p)}",
+            {"type": "NULL_COUNT", "column": p["target"]},
+            expected="Same null count as the source (0 when the source has none)",
+        )
     # --- column comparison
     single_key = tkeys[0] if len(tkeys) == 1 else None
     for p in pairs:
@@ -895,7 +940,8 @@ def basis(db: Session, run: QARun) -> str:
     """Inputs the pack is built from: the files, the configuration and the run settings."""
     sources, target = _files(db, run)
     files = sorted((d.alias, d.role, d.fingerprint) for d in [*sources.values(), *([target] if target else [])])
-    return sha256_obj({"files": files, "config": run.comparison, "settings": run.settings or {}})
+    extra = {"contract": run.target_contract} if run.target_contract else {}  # absent: the same basis as before contracts existed
+    return sha256_obj({"files": files, "config": run.comparison, "settings": run.settings or {}, **extra})
 
 
 def save(db: Session, run: QARun, cfg: dict, actor: str) -> dict:

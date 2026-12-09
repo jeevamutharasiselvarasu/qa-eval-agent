@@ -28,7 +28,9 @@ def test_full_actual_track_finds_planted_defects(client):
     assert all(r["status"] == "FAIL" for r in recon)  # C108 missing, C999 extra
     missing = next(r for r in recon if "missing" in r["title"])
     assert missing["evidence"]["sample"][0]["CUSTOMER_ID"] == "C108"
-    assert statuses["SCHEMA"] == "PASS" and statuses["COUNT"] == "PASS"
+    ver = [r for r in d["results"] if r["category"] in ("Schema validation", "Record count", "File validation", "Data type")]
+    assert len(ver) >= 13 and all(r["status"] == "PASS" for r in ver)  # the file is built right; the values are wrong
+    assert {"Null check", "Duplicate check"} <= set(statuses)
     # AI analysis exists for failures and never changes the deterministic status
     for r in d["results"]:
         if r["status"] == "FAIL":

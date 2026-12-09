@@ -140,3 +140,30 @@ def test_validation_weighs_more_and_weights_do_not_touch_approvals(client):
     rep = client.get(f"/api/runs/{rid}/reports").json()[0]["id"]
     data = json.loads(client.get(f"/api/reports/{rep}/download/json").content)
     assert data["coverage"]["weighted"]["weights"][VALIDATION] == 80
+
+
+def test_verdict_states_an_unreviewed_sql_and_the_tests_not_run(client):
+    for approve in (False, True):
+        rid, _ = prepare_run(client, approve=approve)
+        wait_exec(client, client.post(f"/api/runs/{rid}/execute/actual", json={}).json()["id"])
+        s = client.get(f"/api/runs/{rid}/report-data").json()["summary"]
+        nc = client.get(f"/api/runs/{rid}/data-coverage").json()["not_covered"]
+        assert s["not_covered"]["count"] == len(nc) > 0 and set(s["not_covered"]["test_cases"]) == {i["test_case"] for i in nc}
+        assert any(f"{len(nc)} of " in n and "were not run" in n for n in s["caveats"])
+        assert s["provisional"] is (not approve) and any(n.startswith("Provisional") for n in s["caveats"]) is (not approve)
+        client.post(f"/api/runs/{rid}/reports", json={})
+        rep = client.get(f"/api/runs/{rid}/reports").json()[0]["id"]
+        html = client.get(f"/api/reports/{rep}/download/html").text
+        assert "were not run because the uploaded data has no record" in html
+        assert ("Provisional: the reference SQL" in html) is (not approve)
+
+
+def test_a_provisional_pass_is_not_shown_as_a_confirmed_pass():
+    from app.services.report_render import verdict
+    from app.services.reports import conclusion
+
+    s = {"overall": "PASS", "counts": {"PASS": 3}, "provisional": True, "caveats": ["Provisional: x"]}
+    assert verdict({"summary": s}) == ("Passed (provisional)", "Every selected test passed.", "BLOCKED")
+    assert conclusion(s, [])["title"] == "Passed (provisional)"
+    s["provisional"] = False
+    assert verdict({"summary": s})[2] == "PASS" and conclusion(s, [])["title"] == "Passed"

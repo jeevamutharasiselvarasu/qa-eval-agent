@@ -144,3 +144,43 @@ def test_runtime_guards(mk):
     assert evaluate_guards(ctx, [{"gap_id": "G1", "when": "NULLS_IN_SOURCE", "columns": ["tx.D"]}], {"G1"})
     assert evaluate_guards(ctx, [{"gap_id": "G2", "when": "NEGATIVE_IN_EXPECTED", "column": "N"}], {"G2"})
     assert evaluate_guards(ctx, [{"gap_id": "G2", "when": "NEGATIVE_IN_EXPECTED", "column": "N"}], set()) is None
+
+
+# ------------------------------------------------------------------ verification checks against the expected target
+def test_schema_expected_aspects(mk):
+    good = mk(E, E)
+    for aspect in ("count", "missing", "extra", "names", "order", "types"):
+        assert run_check(good, {"type": "SCHEMA_EXPECTED", "aspect": aspect}).status == "PASS", aspect
+    bad = mk(E, [{"name": "A", "ID": "1", "AMT": "x", "EXTRA": 1}])
+    r = {a: run_check(bad, {"type": "SCHEMA_EXPECTED", "aspect": a}) for a in ("count", "missing", "extra", "names", "order", "types")}
+    assert r["count"].status == "FAIL" and r["count"].metrics == {"expected_columns": 3, "target_columns": 4}
+    assert r["missing"].status == "PASS"  # NAME is there in another case
+    assert r["extra"].status == "FAIL" and r["extra"].metrics["unexpected"] == 1
+    assert r["names"].status == "FAIL" and r["names"].evidence_rows[0]["found"] == "name"
+    assert r["order"].status == "FAIL" and r["order"].metrics["out_of_order"] >= 1
+    assert r["types"].status == "FAIL" and r["types"].evidence_rows[0]["column"] == "AMT"
+    gone = mk(E, [{"ID": "1", "AMT": 1.0}])
+    assert run_check(gone, {"type": "SCHEMA_EXPECTED", "aspect": "missing"}).metrics["missing"] == 1
+    assert run_check(gone, {"type": "SCHEMA_EXPECTED", "aspect": "count"}).status == "FAIL"
+
+
+def test_column_type_finds_values_of_the_wrong_type(mk):
+    ctx = mk(
+        [{"ID": 1, "AMT": 1.5, "D": dt.date(2024, 1, 1)}],
+        [{"ID": "1", "AMT": "abc", "D": "2024-02-30"}, {"ID": "2.5", "AMT": "3", "D": ""}],
+    )
+    ids, amt, d = (run_check(ctx, {"type": "COLUMN_TYPE", "column": c}) for c in ("ID", "AMT", "D"))
+    assert ids.status == "FAIL" and ids.metrics["violations"] == 1 and "whole numbers" in ids.message  # 2.5
+    assert amt.status == "FAIL" and amt.metrics["violations"] == 1  # abc
+    assert d.status == "FAIL" and d.metrics["violations"] == 1  # 30 February; a blank is a null, not a type error
+    assert run_check(mk(E, E), {"type": "COLUMN_TYPE", "column": "NAME"}).status == "PASS"
+    with pytest.raises(CheckError):
+        run_check(mk(E, E), {"type": "COLUMN_TYPE", "column": "NOPE"})
+
+
+def test_null_count_compares_with_the_expected_nulls(mk):
+    assert run_check(mk(E, E), {"type": "NULL_COUNT", "column": "AMT"}).status == "PASS"  # 1 expected, 1 found
+    r = run_check(mk(E, [{**x, "AMT": 1.0} for x in E]), {"type": "NULL_COUNT", "column": "AMT"})
+    assert r.status == "FAIL" and r.metrics == {"expected_nulls": 1, "actual_nulls": 0, "difference": -1}
+    r = run_check(mk(E, [{**E[0], "NAME": " "}] + E[1:]), {"type": "NULL_COUNT", "column": "NAME"})
+    assert r.status == "FAIL" and r.metrics["actual_nulls"] == 1 and "none are expected" in r.message and r.evidence_rows

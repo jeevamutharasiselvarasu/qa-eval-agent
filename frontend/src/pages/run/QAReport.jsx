@@ -17,15 +17,16 @@ export default function QAReport({ refreshKey = 0 }) {
   const dc = d.data_comparison || {}
   return (
     <div className="col">
-      <Card title={<div className="row gap-s"><h3>QA report · {sa ? 'standalone validation' : s.jira_ticket}</h3><Badge s={s.overall === 'PASS' ? 'PASS' : s.overall === 'NO_EXECUTION' ? '' : s.overall.startsWith('PASS') ? 'BLOCKED' : 'FAIL'}>{s.overall.replaceAll('_', ' ')}</Badge></div>}
+      <Card title={<div className="row gap-s"><h3>QA report · {sa ? 'standalone validation' : s.jira_ticket}</h3><Badge s={s.overall === 'PASS' && !s.provisional ? 'PASS' : s.overall === 'NO_EXECUTION' ? '' : s.overall.startsWith('PASS') ? 'BLOCKED' : 'FAIL'}>{s.overall.replaceAll('_', ' ')}{s.provisional && s.overall.startsWith('PASS') ? ' (provisional)' : ''}</Badge></div>}
         sub={`${s.selection ? `${s.selection.selected} of ${s.selection.in_pack} test cases run · ` : ''}Execution: ${s.executions.map(e => e.execution_id).join(', ') || 'none'}`}
         actions={<Btn className="primary" icon={FileText} busy={busy === 'gen'} disabled={!s.executions.length} onClick={gen}>Generate report files</Btn>}>
         <div className="grid g6">
           <Stat label="Total tests" value={c.total} />
           {['PASS', 'FAIL', 'BLOCKED', 'ERROR', 'SKIPPED'].map(k => <Stat key={k} label={k.toLowerCase()} value={c[k] || 0} color={STATUS_COLORS[k]} />)}
         </div>
-        {d.conclusion && s.executions.length > 0 && <div className="mt"><Alert kind={s.overall === 'PASS' ? 'ok' : s.overall === 'FAIL' ? 'err' : 'warn'}>
+        {d.conclusion && s.executions.length > 0 && <div className="mt"><Alert kind={s.overall === 'PASS' && !s.provisional ? 'ok' : s.overall === 'FAIL' ? 'err' : 'warn'}>
           <b>{d.conclusion.title}.</b> {d.conclusion.text}{s.pass_percentage != null && <span className="tiny"> Pass percentage: {s.pass_percentage}% of evaluated test cases.</span>}</Alert></div>}
+        {s.executions.length > 0 && (s.caveats || []).length > 0 && <div className="mt col gap-s">{s.caveats.map(n => <Alert key={n} kind="warn">{n}</Alert>)}</div>}
         {s.open_gaps.length > 0 && <div className="small mt" style={{ color: 'var(--blocked)' }}>Open gaps at report time: {s.open_gaps.map(g => g.id).join(', ')}</div>}
       </Card>
       <Card title="Generated reports" flush>

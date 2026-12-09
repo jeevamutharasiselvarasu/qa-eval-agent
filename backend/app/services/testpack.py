@@ -29,6 +29,7 @@ def basis(db: Session, run: QARun) -> str:
     return sha256_obj(
         {k: st[k]["current_hash"] for k in ("REQUIREMENTS", "DATASETS", "MAPPINGS", "EXECUTION_SETTINGS")}
         | {"transformation": v.content_hash if v else None}
+        | ({"contract": run.target_contract} if run.target_contract else {})  # absent: the same basis as before contracts existed
     )
 
 

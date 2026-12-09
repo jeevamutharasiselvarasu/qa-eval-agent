@@ -169,7 +169,7 @@ describe('Test cases', () => {
     api.put.mockResolvedValue({})
     renderRunPage(<TestCases />, { meta: { role: 'admin' }, run: baseRun() })
     await screen.findByText('4 of 5 test cases selected')
-    const ver = screen.getByText('Is the target file built right? File, schema, record count, keys, duplicates and data types.', { selector: '.card-h .small' }).closest('.card')
+    const ver = screen.getByText('Is the target file built right? File checks, row count, schema (column count, column names, order), data types, null values, keys and duplicates.', { selector: '.card-h .small' }).closest('.card')
     expect(within(ver).getByText('Test TC-AC1-01')).toBeInTheDocument()
     expect(within(ver).queryByText('NAME is upper-case')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Validation (2)' }))

@@ -100,7 +100,7 @@ def parse_csv(src: Path, out: Path, opts: dict) -> dict:
         sniff = None
         try:
             sniff = c.execute(
-                f"SELECT Delimiter, HasHeader FROM sniff_csv({_lit(src)}, sample_size=-1"
+                f"SELECT Delimiter, HasHeader, DateFormat, TimestampFormat FROM sniff_csv({_lit(src)}, sample_size=-1"
                 + (f", delim={_lit(opts['delimiter'])}" if opts.get("delimiter") else "")
                 + ")"
             ).fetchone()
@@ -120,6 +120,9 @@ def parse_csv(src: Path, out: Path, opts: dict) -> dict:
                 _raise_ragged(src, d)
     delim = opts.get("delimiter") or (sniff[0] if sniff else ",")
     info = {"delimiter": delim, "header": header, "header_detected": bool(sniff[1]) if sniff else None, "column_names_given": bool(names)}
+    if sniff:  # how dates are written in the file (lost once they are read as dates); None = ISO
+        info["date_format"] = sniff[2] or "%Y-%m-%d"
+        info["timestamp_format"] = sniff[3] or "%Y-%m-%d %H:%M:%S"
     info.update(_raw_facts(src, delim, header, len(cols)))
     return info
 

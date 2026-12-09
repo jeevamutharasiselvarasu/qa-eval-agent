@@ -55,6 +55,7 @@
     <div>
       <div class="big">{{ verdict.title }}</div>
       <p>{{ verdict.explanation }} {{ c.FAIL | default(0) }} of {{ total }} test cases failed · pass rate {{ pass_rate }} of the evaluated test cases.</p>
+      {%- for n in s.caveats or [] %}<p class="caveat">⚠ {{ n }}</p>{% endfor %}
     </div>
   </section>
 

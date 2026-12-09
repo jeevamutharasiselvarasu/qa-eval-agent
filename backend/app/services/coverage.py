@@ -1,8 +1,8 @@
 """Verification / Validation classes of test cases, and the coverage percentages shown in the app and the report.
 
-Verification asks "is the target file built right?": its structure. File checks (readable, header, delimiter),
-schema (columns present, names, order, data types), record counts, key uniqueness and not-null keys, duplicate rows
-and whether values have the right data type.
+Verification asks "is the target file built right?": its structure. File checks (readable, not empty, header,
+delimiter), row count, schema (column count, missing and unexpected columns, exact column names, order, data types),
+the data type of every column's values, null checks per column, key uniqueness and not-null keys, duplicate rows.
 
 Validation asks "is the data right?": target values compared with the expected / source values, missing and
 additional records, business rules (filters, joins, CASE, rounding, defaults), edge cases, statistics and the
@@ -27,7 +27,19 @@ VERIFICATION, VALIDATION = "VERIFICATION", "VALIDATION"
 ORDER = (VALIDATION, VERIFICATION)  # validation first: it carries more weight
 DEFAULT_WEIGHTS = {VALIDATION: 70, VERIFICATION: 30}
 LABEL = {VERIFICATION: "Verification", VALIDATION: "Validation"}
-STRUCTURE_CHECKS = {"FILE_CHECK", "SCHEMA_CHECK", "SCHEMA_MATCH", "ROW_COUNT", "KEY_UNIQUE", "NOT_NULL", "DUPLICATE_ROWS"}
+STRUCTURE_CHECKS = {
+    "FILE_CHECK",
+    "SCHEMA_CHECK",
+    "SCHEMA_MATCH",
+    "SCHEMA_EXPECTED",
+    "CONTRACT_SCHEMA",
+    "ROW_COUNT",
+    "KEY_UNIQUE",
+    "NOT_NULL",
+    "NULL_COUNT",
+    "COLUMN_TYPE",
+    "DUPLICATE_ROWS",
+}
 STRUCTURE_PROPERTIES = {"CASTABLE", "NOT_NULL"}
 EVALUATED = ("PASS", "FAIL")
 FINISHED = ("COMPLETED", "PARTIAL_SUCCESS", "FAILED")
@@ -38,6 +50,8 @@ def vv_class(validation: dict | None) -> str:
     v = validation or {}
     if v.get("scope"):
         return VALIDATION
+    if v.get("contract"):  # checked against the agreed target structure
+        return VERIFICATION
     t = v.get("type")
     if t in STRUCTURE_CHECKS:
         return VERIFICATION

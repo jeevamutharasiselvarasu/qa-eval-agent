@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from ..core.common import audit, set_state
 from ..models import ColumnMapping, Dataset, QARun, Requirement, RequirementGap, TestCase
 from . import testcase_text
+from .contract import semantics, test_specs
 from .rule_model import base_key, build_model, right_key
 
 OPEN = ("OPEN", "BLOCKED", "ACCEPTED_LIMITATION")  # a limitation keeps dependent tests BLOCKED
@@ -154,6 +155,7 @@ class _Builder:
         self.out: list[TestCase] = []
         self.counters: dict[str, int] = {}
         self.seen: set[tuple] = set()
+        self.covered: set[tuple] = set()  # what earlier whole-target tests already check (key unique, never null)
 
     def add(
         self,
@@ -175,10 +177,23 @@ class _Builder:
         basis: str | None = None,
     ) -> TestCase | None:
         scope = validation.get("scope")
-        sig = (group, validation.get("type"), str(validation.get("columns") or validation.get("column")), scope["sql"] if scope else None)
+        sig = (
+            group,
+            validation.get("type"),
+            str(validation.get("columns") or validation.get("column")),
+            validation.get("aspect"),
+            validation.get("property"),
+            validation.get("table"),
+            scope["sql"] if scope else None,
+        )
         if sig in self.seen:
             return None
+        gives, redundant_if = semantics(validation)
+        if not scope and redundant_if and redundant_if <= self.covered:
+            return None  # the same check already exists (from an acceptance criterion or the transformation logic)
         self.seen.add(sig)
+        if not scope:
+            self.covered |= gives
         n = self.counters[group] = self.counters.get(group, 0) + 1
         tid = f"TC-{group}-{n:02d}"
         req_ids = sorted(set(req_ids))
@@ -213,35 +228,174 @@ class _Builder:
         return tc
 
 
-def _general(b: _Builder, ctx: _Ctx) -> None:
+VER_CATEGORY = {
+    "file": "File validation",
+    "count": "Record count",
+    "schema": "Schema validation",
+    "type": "Data type",
+    "null": "Null check",
+    "dup": "Duplicate check",
+}
+
+
+def _verification(b: _Builder, ctx: _Ctx, sources: list) -> None:
+    """Verification (group VER): is the uploaded target file built right? File, record count, schema, data type of every
+    column, null values per column, duplicates. The expected target that the SQL builds is the reference."""
     col_maps = [m for m in ctx.maps if m.target_column and m.mapping_type != "UNMAPPED_TARGET"]
     reqs = sorted({r for m in col_maps for r in m.requirement_ids})
+    V, C, tgt = "VER", VER_CATEGORY, ctx.target.filename
+
+    def add(cat, test_type, title, v, expected, priority="P2", severity="MAJOR", **kw):
+        b.add(V, test_type, "ACTUAL", C[cat], title, v, expected=expected, priority=priority, severity=severity, **kw)
+
+    contract = ctx.run.target_contract
+
+    add(
+        "file",
+        "POSITIVE",
+        f"Target file {tgt} is readable",
+        {"type": "FILE_CHECK", "table": "actual", "aspect": "readable"},
+        "File is read; at least 1 column",
+        "P1",
+        "CRITICAL",
+    )
+    add(
+        "file",
+        "NEGATIVE",
+        "Target file is not empty",
+        {"type": "FILE_CHECK", "table": "actual", "aspect": "not_empty"},
+        "At least 1 record",
+        "P1",
+        "CRITICAL",
+    )
+    add(
+        "file",
+        "NEGATIVE",
+        "Target header has no duplicate or blank column names",
+        {"type": "FILE_CHECK", "table": "actual", "aspect": "header"},
+        "Unique, non-blank column names",
+        "P1",
+    )
+    add(
+        "file",
+        "POSITIVE",
+        "Target file uses one consistent delimiter",
+        {"type": "FILE_CHECK", "table": "actual", "aspect": "delimiter"},
+        "Same number of fields on every row",
+    )
+    for d in sources:
+        add(
+            "file",
+            "NEGATIVE",
+            f"Source file {d.filename} has a valid header row",
+            {"type": "FILE_CHECK", "table": "src_" + d.alias, "aspect": "header"},
+            "Unique, non-blank column names",
+        )
+    add(
+        "count",
+        "POSITIVE",
+        "Target record count equals the expected record count",
+        {"type": "ROW_COUNT"},
+        "Equal counts (after approved joins, filters and aggregation)",
+        "P1",
+        "CRITICAL",
+    )
+    if contract:  # the agreed structure: declared types, length, precision, NOT NULL, key, allowed values, names, order
+        for t in test_specs(contract):
+            b.add(
+                V,
+                t["test_type"],
+                "ACTUAL",
+                t["category"],
+                t["title"],
+                t["validation"],
+                expected=t["expected"],
+                priority=t["priority"],
+                severity=t["severity"],
+                req_ids=reqs,
+            )
+        b.covered |= {("TYPE", c["name"].upper()) for c in contract["columns"]}  # declared types replace inferred ones
+    for aspect, test_type, title, expected, pr, sev in (
+        ()
+        if contract
+        else (
+            ("count", "POSITIVE", "Target has the expected number of columns", "Equal column counts", "P2", "MAJOR"),
+            ("missing", "NEGATIVE", "Every expected column is present in the target file", "0 missing columns", "P1", "CRITICAL"),
+            ("extra", "NEGATIVE", "Target file has no unexpected columns", "0 unexpected columns", "P2", "MAJOR"),
+            ("names", "POSITIVE", "Column names are spelled exactly as expected", "0 name differences", "P2", "MAJOR"),
+            ("order", "POSITIVE", "Columns are in the expected order", "Same order", "P3", "MINOR"),
+            ("types", "POSITIVE", "Every column has the expected data type", "0 type differences", "P2", "MAJOR"),
+        )
+    ):
+        add(
+            "schema",
+            test_type,
+            title,
+            {"type": "SCHEMA_EXPECTED", "aspect": aspect},
+            expected,
+            pr,
+            sev,
+            req_ids=reqs,
+            map_ids=[m.id for m in col_maps],
+        )
+    keys = {k.upper() for k in ctx.keys}
+    for m in col_maps:
+        add(
+            "type",
+            "POSITIVE",
+            f"Every {m.target_column} value has the expected data type",
+            {"type": "COLUMN_TYPE", "column": m.target_column},
+            "0 invalid values",
+            map_ids=[m.id],
+            req_ids=m.requirement_ids,
+        )
+    for m in col_maps:
+        if m.target_column.upper() in keys:
+            continue  # key columns: "never null" is tested once, for the key
+        add(
+            "null",
+            "NEGATIVE",
+            f"{m.target_column} has the expected number of null or blank values",
+            {"type": "NULL_COUNT", "column": m.target_column},
+            "Same null count as expected (0 when none are expected)",
+            map_ids=[m.id],
+            req_ids=m.requirement_ids,
+        )
+    if ctx.keys:  # skipped automatically when an acceptance criterion already tests them
+        add(
+            "dup",
+            "NEGATIVE",
+            f"{' + '.join(ctx.keys)} is unique in the uploaded target",
+            {"type": "KEY_UNIQUE", "table": "actual", "columns": ctx.keys},
+            "0 duplicate keys",
+            "P1",
+            "CRITICAL",
+            req_ids=ctx.key_reqs,
+        )
+        add(
+            "null",
+            "NEGATIVE",
+            f"{' + '.join(ctx.keys)} is never null in the uploaded target",
+            {"type": "NOT_NULL", "table": "actual", "columns": ctx.keys},
+            "0 null keys",
+            "P1",
+            "CRITICAL",
+            req_ids=ctx.key_reqs,
+        )
+    add(
+        "dup",
+        "NEGATIVE",
+        "Target contains no fully duplicated rows",
+        {"type": "DUPLICATE_ROWS", "table": "actual"},
+        "0 duplicate rows",
+        "P3",
+        "MINOR",
+    )
+
+
+def _general(b: _Builder, ctx: _Ctx) -> None:
     no_key = None if ctx.keys else "No approved business key; record-level reconciliation cannot be performed"
     G = "GEN"
-    b.add(
-        G,
-        "GENERAL",
-        "ACTUAL",
-        "SCHEMA",
-        "Uploaded target has the columns and types the transformation produces",
-        {"type": "SCHEMA_MATCH", "case_insensitive": True},
-        req_ids=reqs,
-        map_ids=[m.id for m in col_maps],
-        expected="Same columns and type families",
-        priority="P1",
-        severity="CRITICAL",
-    )
-    b.add(
-        G,
-        "GENERAL",
-        "ACTUAL",
-        "COUNT",
-        "Uploaded target row count equals the expected row count",
-        {"type": "ROW_COUNT"},
-        expected="Equal counts (after approved joins, filters and aggregation)",
-        priority="P1",
-        rationale="General reconciliation check.",
-    )
     b.add(
         G,
         "GENERAL",
@@ -269,18 +423,6 @@ def _general(b: _Builder, ctx: _Ctx) -> None:
         priority="P1",
         severity="CRITICAL",
         rationale="General reconciliation check.",
-    )
-    b.add(
-        G,
-        "GENERAL",
-        "ACTUAL",
-        "DATA_QUALITY",
-        "Uploaded target contains no fully duplicated rows",
-        {"type": "DUPLICATE_ROWS", "table": "actual"},
-        expected="0 duplicate rows",
-        priority="P3",
-        severity="MINOR",
-        rationale="General data-quality check; not derived from a Jira requirement.",
     )
 
 
@@ -814,6 +956,8 @@ def generate_test_pack(db: Session, run: QARun, actor: str) -> list[TestCase]:
     from .approvals import current_version
 
     logic_tests.generate(b, ctx, current_version(db, run.id))
+    # verification last: checks an acceptance criterion or the logic already covers are not repeated
+    _verification(b, ctx, [d for d in db.scalars(select(Dataset).where(Dataset.run_id == run.id, Dataset.role == "SOURCE"))])
     for t in b.out:
         t.selected = t.id not in deselected  # a rebuilt pack keeps the user's choice (test IDs are stable)
         db.add(t)
