@@ -96,6 +96,52 @@ which `coverage.vv_class` always counts as verification. The contract is part of
 existing packs stay current), and `contract.semantics` stops the same check (key unique, never null, declared type)
 from being generated twice: verification is generated last, so acceptance-criterion and logic tests win.
 
+### Agent features: root cause, defects, re-test, schedules
+* `services/root_cause.py` (deterministic): an `Investigator` per execution loads the sources (as the SQL's table
+  names), the expected and the uploaded target into a locked-down DuckDB, and for each failed `COLUMN_MATCH` or
+  record-level check runs named variations of the reference SQL (sqlglot node edits: unwrap a function, change ROUND,
+  drop / flip an arithmetic operand, COUNT(*), drop or move a WHERE / sub-query / ON condition, LEFT ↔ INNER) or, in
+  standalone runs, of the source column. A variation is an explanation when it reproduces >= 80% of the wrong
+  values / records and agrees with >= 90% of the right ones (HIGH confidence when all). Pairs of left-out functions
+  are tried when no single one fits; a variation that fits only the bad records marks the defect record-specific.
+  Time budget 30 s per execution. Results go into `FailureAnalysis.payload.root_cause`; the AI analysis is separate.
+* `services/defects.py`: `Defect` rows, one per group key (column + verified cause, or `RECORDS|cause`; property and
+  row-count failures join their column's / the records' group). Drafted after every execution, refreshed unless a
+  person edited them, verified FIXED / REOPENED by later executions. Posting goes through `JiraCloudConnector.create_issue`
+  (REST v3, ADF description, "Relates" link) and needs `confirm=true` plus the title that was shown.
+* `services/retest.py`: `compare` (head vs previous finished execution: fixed / still failing / new failures / not
+  run again, changed inputs) and `retest` (failed tests plus those on the same column, AC or defect; rebuilds a
+  stale pack first).
+* `services/scheduler.py`: `Schedule` rows (HOURLY / DAILY / WEEKLY, local time); a 30-second background loop in the
+  app process (`tick`) reloads storage-backed files, rebuilds the pack when needed, runs the selection, waits for the
+  execution and records the result and the comparison. Drafts only; never posts.
+* `services/test_ids.py`: IDs come from a per-run map {group + hash of the check: ID} so a rebuilt pack keeps them.
+* `services/synthetic.py: new_run / finish_new_run`: a run on the synthetic sources with the original's
+  requirements and gaps (Jira) or configuration (standalone), contract and SQL, completed when its target arrives.
+* Composite keys: `validation.key_expr` builds one text key from several columns; `apply_scope` restricts views by
+  it; `testgen._Scopes` uses it when every key column maps directly to a base-source column.
+
+### Database sources and targets
+`services/dbconn.py`: named connections are `AppSetting` rows `db:<name>` (password in `secret_enc`, encrypted with
+`core/secrets.py`, never returned by the API or written to the audit log; driver messages are scrubbed of it). Each
+database is reached through its own DB-API driver: pymssql, or pyodbc with an installed "ODBC Driver 17/18 for SQL
+Server" (needed for Entra ID / Windows sign-in, `ApplicationIntent=ReadOnly`); snowflake-connector-python (password or
+`externalbrowser`); psycopg (`default_transaction_read_only=on`); PyMySQL. `build_sql` turns a table name into
+`SELECT * FROM` (plain names unquoted so the database's case rules apply; quoted / bracketed names keep their case) or
+checks a query with sqlglot: exactly one SELECT, no INSERT / UPDATE / DELETE / MERGE / DDL / SELECT INTO.
+`fetch_to_parquet` streams the rows (refusing more than the row limit) into a Parquet snapshot with Arrow types
+inferred per column, which then goes through `runs.upload_dataset` like an uploaded Parquet file;
+`Dataset.file_format = "sql"`, `source_uri = sql://<connection>/<table|query>` and `parse_info.sql` keep what to read
+again (`scheduler.reload_from_storage`). The PostgreSQL integration test runs when `QA_TEST_PG=host:port` points at a
+server with the sample in database `qa_sample`, schema `sales`.
+
+### Test-case wording
+`testcase_text.phrase` turns each generated title into one sentence, "Verify that ..." for verification and "Validate
+that ..." for validation (`coverage.vv_class`), using ordered rewrite rules (`clause`); `scenario` names the records a
+test looks at, `expected_text` makes the expected result a sentence (the measurable acceptance criterion when the
+generator gave a bare figure) and `tidy_steps` writes the steps as sentences. Both generators apply them, so the IDs
+(a hash of the check, not of its words) are unaffected.
+
 ### Verdict caveats
 `reports.verdict_caveats` adds `provisional` (Jira run whose TRANSFORMATION approval is not current), `caveats` and
 `not_covered` to the report summary. The HTML banner, the Excel summary, the QA report page and the Results step

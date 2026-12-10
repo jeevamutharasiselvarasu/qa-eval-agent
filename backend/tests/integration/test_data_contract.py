@@ -3,12 +3,12 @@
 import io
 
 import pytest
-from conftest import SAMPLES, prepare_run, wait_exec
+from conftest import SAMPLES, C, core, prepare_run, wait_exec
 
 from app.services import contract
 from app.services.coverage import VERIFICATION
 
-C = SAMPLES / "contracts"
+CT = SAMPLES / "contracts"
 
 
 def _upload(client, rid, path, name=None):
@@ -29,7 +29,7 @@ def _standalone(client):
 def test_jira_contract_replaces_the_inferred_schema_checks(client):
     rid, _ = prepare_run(client)
     before = {t["id"] for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]}
-    r = _upload(client, rid, C / "customer_master_contract.csv")
+    r = _upload(client, rid, CT / "customer_master_contract.csv")
     assert r.status_code == 200, r.text
     c = r.json()["contract"]
     assert [x["name"] for x in c["columns"]] == ["CUSTOMER_ID", "CUSTOMER_NAME", "SEGMENT", "NET_AMOUNT", "TXN_COUNT"]
@@ -68,7 +68,7 @@ def test_jira_contract_replaces_the_inferred_schema_checks(client):
 def test_contract_finds_structure_defects_in_the_target(client, tmp_path):
     rid, _ = prepare_run(client)
     tight = (
-        (C / "customer_master_contract.csv")
+        (CT / "customer_master_contract.csv")
         .read_text()
         .replace("VARCHAR(100)", "VARCHAR(12)")
         .replace("RETAIL|CORPORATE|SME", "RETAIL|SME")
@@ -87,12 +87,12 @@ def test_contract_finds_structure_defects_in_the_target(client, tmp_path):
     assert any("CUSTOMER_NAME is at most 12" in t for t in failed)  # VIKRAM SINGH, JOSEPH THOMAS ...
     assert any("SEGMENT only contains" in t for t in failed)  # CORPORATE
     assert any("NET_AMOUNT fits DECIMAL(5,2)" in t for t in failed)  # 1150.0 has 4 digits, 3 allowed
-    assert any("Every contract column is present" in t for t in failed) and any("6 columns" in t for t in failed)
+    assert any("every contract column is present" in t for t in failed) and any("6 columns" in t for t in failed)
 
 
 def test_standalone_contract_from_a_create_table_script(client):
     rid = _standalone(client)
-    r = _upload(client, rid, C / "customer_dim_contract.sql")
+    r = _upload(client, rid, CT / "customer_dim_contract.sql")
     assert r.status_code == 200, r.text
     c = r.json()["contract"]
     assert c["table"] == "CUSTOMER_DIM" and len(c["columns"]) == 8 and c["columns"][0]["primary_key"]
@@ -102,14 +102,14 @@ def test_standalone_contract_from_a_create_table_script(client):
     assert not any(t["validation"]["type"] == "COLUMN_TYPE" and t["validation"]["column"] == "CREDIT_LIMIT" for t in tcs)
     ex = wait_exec(client, client.post(f"/api/runs/{rid}/run-validation", json={}).json()[0]["id"])
     res = {r["test_case_id"]: r for r in ex["results"]}
-    by = {t["title"]: res[t["id"]] for t in con if t["id"] in res}
-    assert by["CREDIT_LIMIT is never null (NOT NULL in the data contract)"]["status"] == "PASS"
-    assert by["Every contract column is present in the target file"]["status"] == "PASS"
-    assert by["FIRST_NAME is at most 50 characters long"]["status"] == "PASS"
-    assert by["CREDIT_LIMIT fits DECIMAL(9,2) (at most 7 digit(s) before the decimal point)"]["status"] == "PASS"
+    by = {core(t["title"]): res[t["id"]] for t in con if t["id"] in res}
+    assert by[C("CREDIT_LIMIT is never null (NOT NULL in the data contract)")]["status"] == "PASS"
+    assert by[C("Every contract column is present in the target file")]["status"] == "PASS"
+    assert by[C("FIRST_NAME is at most 50 characters long")]["status"] == "PASS"
+    assert by[C("CREDIT_LIMIT fits DECIMAL(9,2) (at most 7 digit(s) before the decimal point)")]["status"] == "PASS"
     # the primary key is already tested by the configured key (C011 twice): no second test
     assert not any(t["validation"]["type"] == "KEY_UNIQUE" for t in con)
-    assert res[next(t["id"] for t in tcs if t["title"] == "Key is unique in the target")]["status"] == "FAIL"
+    assert res[next(t["id"] for t in tcs if t["title"] == "Verify that the key is unique in the target.")]["status"] == "FAIL"
 
 
 def test_bad_contract_files_are_refused_with_the_reason(client):
@@ -154,3 +154,78 @@ def test_excel_contract_and_type_spellings():
 def test_type_parsing(raw, want):
     got = contract.parse_type(raw)
     assert want.items() <= got.items() and "length" not in got
+
+
+def test_blank_text_counts_as_null_unless_the_run_says_otherwise(client):
+    rid = _standalone(client)
+
+    def seg():
+        tcs = client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]
+        return next(t for t in tcs if t["validation"].get("column") == "SEGMENT" and t["validation"]["type"] == "NULL_COUNT")
+
+    first = seg()
+    assert "null or blank" in first["title"] and "include_blank" not in first["validation"]
+    assert client.put(f"/api/runs/{rid}/settings", json={"settings": {"blank_allowed_columns": "SEGMENT"}}).status_code == 400
+    r = client.put(f"/api/runs/{rid}/settings", json={"settings": {"blank_allowed_columns": ["segment"]}})
+    assert r.status_code == 200
+    second = seg()
+    assert second["validation"]["include_blank"] is False and "or blank" not in second["title"] and second["id"] != first["id"]
+    others = [
+        t
+        for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]
+        if t["validation"]["type"] == "NULL_COUNT" and t["validation"]["column"] != "SEGMENT"
+    ]
+    assert others and all("include_blank" not in t["validation"] for t in others)
+    client.put(f"/api/runs/{rid}/settings", json={"settings": {"blank_allowed_columns": []}})
+    assert seg()["id"] == first["id"]  # the same check again: the same ID
+    # a contract NOT NULL text column also counts blanks, unless blanks are allowed everywhere
+    _upload(client, rid, CT / "customer_dim_contract.sql")
+    con = {
+        t["validation"].get("column"): t
+        for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]
+        if t["validation"].get("contract")
+    }
+    assert con["FIRST_NAME"]["validation"]["property"] == "NOT_BLANK"
+    client.put(f"/api/runs/{rid}/settings", json={"settings": {"blank_is_null": False}})
+    props = {
+        t["validation"].get("property")
+        for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]
+        if t["validation"].get("contract")
+    }
+    assert "NOT_BLANK" not in props
+
+
+def test_null_count_without_blanks(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from app.services.validation import ValidationContext, run_check
+
+    e, a = tmp_path / "e.parquet", tmp_path / "a.parquet"
+    pq.write_table(pa.Table.from_pylist([{"S": "x"}, {"S": None}]), e)
+    pq.write_table(pa.Table.from_pylist([{"S": " "}, {"S": None}]), a)
+    ctx = ValidationContext(e, a, {})
+    assert run_check(ctx, {"type": "NULL_COUNT", "column": "S"}).status == "FAIL"  # blank counted: 2 vs 1
+    r = run_check(ctx, {"type": "NULL_COUNT", "column": "S", "include_blank": False})
+    assert r.status == "PASS" and "1 null value(s)" in r.message
+
+
+def test_report_of_an_earlier_run_still_opens_after_the_pack_was_rebuilt(client):
+    """A contract replaces some verification tests; the earlier run's results keep their place in the report."""
+    rid, _ = prepare_run(client)
+    d = wait_exec(client, client.post(f"/api/runs/{rid}/execute/actual", json={}).json()["id"])
+    for _ in range(40):
+        if client.get(f"/api/runs/{rid}/reports").json():
+            break
+        import time
+
+        time.sleep(0.25)
+    assert _upload(client, rid, CT / "customer_master_contract.csv").status_code == 200
+    now = {t["id"] for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]}
+    gone = {r["test_case_id"] for r in d["results"]} - now
+    assert gone  # the schema / type checks the contract replaced
+    r = client.get(f"/api/runs/{rid}/report-data")
+    assert r.status_code == 200, r.text
+    rows = {x["test_case_id"]: x for x in r.json()["test_results"]}
+    assert all("no longer in the test pack" in rows[g]["title"] for g in gone)
+    assert client.post(f"/api/runs/{rid}/reports", json={}).status_code == 200

@@ -2,7 +2,7 @@
 
 import time
 
-from conftest import complete_requirements, wait_exec
+from conftest import C, complete_requirements, core, wait_exec
 from test_target_spec import _run
 
 from app.services.logic_tests import Logic, props
@@ -41,9 +41,9 @@ def test_sql_analysis_finds_the_properties_the_logic_guarantees():
 def test_logic_tests_are_generated_from_the_sql_and_catch_target_defects(client):
     rid = _ready(client)
     tcs = client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]
-    tl = {t["title"]: t for t in tcs if t["basis"] == "TRANSFORMATION_LOGIC"}
+    tl = {core(t["title"]): t for t in tcs if t["basis"] == "TRANSFORMATION_LOGIC"}
     assert all(t["id"].startswith("TC-TL-") and t["ac_ids"] == [] for t in tl.values())
-    assert "CUSTOMER_NAME is upper-case in the uploaded target" in tl
+    assert C("CUSTOMER_NAME is upper-case in the uploaded target") in tl
     assert any("LEFT JOIN keeps every customers record" in k for k in tl)
     # "one row per CUSTOMER_ID" (GROUP BY) is the acceptance criterion's key test already: not generated twice
     assert not any("one row per CUSTOMER_ID" in k for k in tl)
@@ -58,7 +58,7 @@ def test_logic_tests_are_generated_from_the_sql_and_catch_target_defects(client)
     assert [e["track"] for e in ex] == ["ACTUAL"]
     res = {r["test_case_id"]: r for r in wait_exec(client, ex[0]["id"])["results"]}
     assert set(res) == {t["id"] for t in tl.values()}
-    upper = tl["CUSTOMER_NAME is upper-case in the uploaded target"]["id"]
+    upper = tl[C("CUSTOMER_NAME is upper-case in the uploaded target")]["id"]
     assert res[upper]["status"] == "FAIL"  # sample target has 'Anita Kapoor' for C105
 
 
@@ -71,8 +71,8 @@ FROM customers c INNER JOIN transactions t ON c.CUSTOMER_ID = t.CUSTOMER_ID
 GROUP BY ALL"""
     assert client.post(f"/api/runs/{rid}/transformations", json={"mode": "SQL", "code": sql}).status_code == 200
     tcs = client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]
-    tl = {t["title"]: t for t in tcs if t["basis"] == "TRANSFORMATION_LOGIC"}
-    seg = tl["SEGMENT only contains the values the CASE expression can return"]
+    tl = {core(t["title"]): t for t in tcs if t["basis"] == "TRANSFORMATION_LOGIC"}
+    seg = tl[C("SEGMENT only contains the values the CASE expression can return")]
     assert seg["validation"]["arg"] == ["OTHER", "RETAIL"]
     inner = next(t for k, t in tl.items() if "INNER JOIN" in k)
     assert inner["validation"]["type"] == "KEY_SUBSET"
@@ -123,3 +123,23 @@ def test_only_selected_tests_run_and_the_report_says_so(client):
     client.post(f"/api/runs/{rid}/test-pack")
     sel = {t["id"] for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"] if t["selected"]}
     assert sel == set(pick[1:])
+
+
+def test_test_ids_stay_the_same_when_the_pack_is_rebuilt(client):
+    """A new SQL version or a contract rebuilds the pack: unchanged checks keep their IDs, retired IDs are not reused."""
+    from conftest import SAMPLES
+
+    rid = _ready(client)
+    first = {t["id"]: t["validation"] for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]}
+    contract = SAMPLES / "contracts" / "customer_master_contract.csv"
+    client.post(f"/api/runs/{rid}/contract", files={"file": (contract.name, contract.read_bytes())})
+    second = {t["id"]: t["validation"] for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]}
+    kept = set(first) & set(second)
+    assert kept and all(first[i] == second[i] for i in kept)  # an ID never changes its meaning
+    new = set(second) - set(first)
+    assert new and all(second[i].get("contract") for i in new if i.startswith("TC-VER"))
+    client.delete(f"/api/runs/{rid}/contract")
+    third = {t["id"]: t["validation"] for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]}
+    assert third == first  # back to the same IDs for the same checks
+    client.post(f"/api/runs/{rid}/test-pack")
+    assert {t["id"] for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]} == set(first)

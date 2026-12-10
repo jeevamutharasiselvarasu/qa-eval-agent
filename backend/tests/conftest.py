@@ -13,6 +13,7 @@ def _env(tmp_path, monkeypatch):
     """Every test gets an isolated storage dir + SQLite DB; Jira and LLM are mocked (no live credentials)."""
     monkeypatch.setenv("QA_STORAGE_DIR", str(tmp_path / "storage"))
     monkeypatch.setenv("QA_ENV", "test")
+    monkeypatch.setenv("QA_SCHEDULER", "off")  # tests call scheduler.tick() themselves
     monkeypatch.setenv("JIRA_MODE", "mock")
     monkeypatch.setenv("LLM_MODE", "mock")
     monkeypatch.delenv("QA_AUTH_TOKENS", raising=False)
@@ -155,3 +156,17 @@ def azure(tmp_path, monkeypatch):
 
     put.state = state
     return put
+
+
+def core(title: str) -> str:
+    """A test-case title without its 'Verify that' / 'Validate that' and full stop."""
+    import re
+
+    return re.sub(r"^(Verify|Validate) that ", "", title or "").rstrip(".")
+
+
+def C(old_title: str) -> str:
+    """The clause a generated title becomes (what core() returns for it)."""
+    from app.services.testcase_text import clause
+
+    return clause(old_title)

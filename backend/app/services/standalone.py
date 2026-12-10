@@ -30,7 +30,8 @@ from sqlalchemy.orm import Session
 from ..core.common import audit, run_dir, set_state, sha256_obj
 from ..models import Dataset, DatasetProfile, QARun, TestCase
 from . import testcase_text
-from .validation import TYPES, _family
+from .contract import blank_is_null
+from .validation import TYPES, _family, key_expr
 
 COMPARE = ("AUTO", "NUMBER", "TEXT", "DATE")
 RULE_KINDS = ("REGEX", "RANGE", "ALLOWED_VALUES", "MAX_LENGTH", "DATE_FORMAT", "NOT_BLANK", "UNIQUE")
@@ -516,8 +517,8 @@ def rule_text(p: dict) -> str:
 
 
 class _Pack:
-    def __init__(self, run: QARun):
-        self.run, self.out, self.n = run, [], {}
+    def __init__(self, run: QARun, ids=None):
+        self.run, self.out, self.n, self.ids = run, [], {}, ids
         self.covered: set[tuple] = set()  # what earlier tests already check (key unique, never null, declared type)
 
     def add(
@@ -543,17 +544,18 @@ class _Pack:
             self.covered |= gives
         self.n[group] = self.n.get(group, 0) + 1
         tc = TestCase(
-            id=f"TC-{group}-{self.n[group]:02d}",
+            id=self.ids.id_for(group, v) if self.ids else f"TC-{group}-{self.n[group]:02d}",
             run_id=self.run.id,
             track="ACTUAL",
             category=category or GROUPS[group],
             test_type=test_type,
             basis="STANDALONE",
-            title=title,
-            description=description or title,
+            title=testcase_text.phrase(title, v),
+            description=description or testcase_text.phrase(title, v),
+            scenario=testcase_text.scenario(v, category or GROUPS[group]),
             preconditions=testcase_text.preconditions("STANDALONE", v),
-            steps=testcase_text.steps(v, "STANDALONE"),
-            expected_result=expected,
+            steps=testcase_text.tidy_steps(testcase_text.steps(v, "STANDALONE")),
+            expected_result=testcase_text.expected_text(expected, v),
             acceptance=testcase_text.acceptance(v),
             validation=v,
             ac_ids=[],
@@ -599,13 +601,17 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
     if not target:
         raise ConfigError("Upload the target file first")
     cfg = normalize(db, run, cfg)
+    from .test_ids import IdAllocator
+
     deselected = set()
-    for t in db.scalars(select(TestCase).where(TestCase.run_id == run.id)):
+    old = list(db.scalars(select(TestCase).where(TestCase.run_id == run.id)))
+    ids = IdAllocator(run, old)
+    for t in old:
         if t.selected is False:
             deselected.add(t.id)
         db.delete(t)
     db.flush()
-    b = _Pack(run)
+    b = _Pack(run, ids)
     keys = cfg.get("keys") or []
     tkeys = [k["target"] for k in keys]
     no_key = None if keys else "No key is configured, so target and source records cannot be matched. Configure a key or composite key."
@@ -780,7 +786,7 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
     if run.target_contract:
         from .contract import test_specs
 
-        for t in test_specs(run.target_contract):
+        for t in test_specs(run.target_contract, run.settings):
             b.add(
                 "CON",
                 t["test_type"],
@@ -805,8 +811,9 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
         b.add(
             "NULL",
             "NEGATIVE",
-            f"{p['target']} has as many null or blank values as the source column {rule_text(p)}",
-            {"type": "NULL_COUNT", "column": p["target"]},
+            f"{p['target']} has as many null{' or blank' if blank_is_null(run.settings, p['target']) else ''} values "
+            f"as the source column {rule_text(p)}",
+            {"type": "NULL_COUNT", "column": p["target"]} | ({} if blank_is_null(run.settings, p["target"]) else {"include_blank": False}),
             expected="Same null count as the source (0 when the source has none)",
         )
     # --- column comparison
@@ -830,15 +837,17 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
             blocked=no_key,
             description=f"{p['target']} in the target is compared with the source column {rule_text(p)} as it is, record by record.",
         )
-        if checks.get("edge_cases") and single_key and p["target"] not in tkeys:
-            src_key = keys[0]["source"]
+        if checks.get("edge_cases") and tkeys and p["target"] not in tkeys:
+            # one key column: its values name the records; a composite key: all its columns together (key_expr)
+            kx = f"x.{q(keys[0]['source'])}" if single_key else key_expr([k["source"] for k in keys], "x")
+            rk = single_key or tkeys
             for cond, desc in _edge_scopes(cfg, sources, p):
-                sql = f"SELECT x.{q(src_key)} FROM {q('src_' + cfg['sources'][0])} x WHERE {cond}"
+                sql = f"SELECT {kx} FROM {q('src_' + cfg['sources'][0])} x WHERE {cond}"
                 b.add(
                     "COL",
                     "NEGATIVE",
                     f"{p['target']} is carried over correctly for records with {desc}",
-                    {**v, "scope": {"sql": sql, "desc": desc, "restrict": {"actual": single_key, "expected": single_key}}},
+                    {**v, "scope": {"sql": sql, "desc": desc, "restrict": {"actual": rk, "expected": rk}}},
                     expected="0 differing records among those records (not evaluable if there are none)",
                     severity="MINOR",
                     priority="P3",
@@ -916,6 +925,7 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
                 priority="P3",
             )
 
+    ids.save()
     for t in b.out:
         t.selected = t.id not in deselected
         db.add(t)

@@ -5,6 +5,8 @@ import NotCovered from './NotCovered.jsx'
 import { baseRun, renderRunPage } from '../../test/render.jsx'
 
 vi.mock('../../api.js', () => ({ api: { get: vi.fn(), post: vi.fn(), download: vi.fn() } }))
+const nav = vi.fn()
+vi.mock('react-router-dom', async (orig) => ({ ...(await orig()), useNavigate: () => nav }))
 
 const DC = { not_covered: [
   { test_case: 'TC-AC2-03', title: 'Negative amount is rejected', test_type: 'NEGATIVE', situation: 'AMOUNT < 0' },
@@ -41,5 +43,15 @@ describe('Not covered data', () => {
     renderRunPage(<NotCovered />, { meta: { role: 'viewer' }, run: baseRun() })
     expect(await screen.findByText('Every test case is covered by the uploaded data.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Generate synthetic data' })).toBeNull()
+  })
+
+  it('starts a new run on the synthetic sources and opens its Data files tab', async () => {
+    api.get.mockResolvedValue(DC)
+    api.post.mockResolvedValue({ run_id: 'RUN-2' })
+    renderRunPage(<NotCovered />, { meta: { role: 'analyst' }, run: baseRun() })
+    expect(await screen.findByText('How to use the synthetic data')).toBeInTheDocument()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start a new run on the synthetic sources' })))
+    expect(api.post).toHaveBeenCalledWith('/runs/RUN-1/synthetic-data/new-run')
+    expect(nav).toHaveBeenCalledWith('/runs/RUN-2/profiling')
   })
 })

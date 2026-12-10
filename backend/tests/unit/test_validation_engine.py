@@ -184,3 +184,20 @@ def test_null_count_compares_with_the_expected_nulls(mk):
     assert r.status == "FAIL" and r.metrics == {"expected_nulls": 1, "actual_nulls": 0, "difference": -1}
     r = run_check(mk(E, [{**E[0], "NAME": " "}] + E[1:]), {"type": "NULL_COUNT", "column": "NAME"})
     assert r.status == "FAIL" and r.metrics["actual_nulls"] == 1 and "none are expected" in r.message and r.evidence_rows
+
+
+def test_scope_with_a_composite_key(mk):
+    from app.services.validation import key_expr
+
+    e = [{"A": "1", "B": "x", "V": 1}, {"A": "1", "B": "y", "V": 2}, {"A": "2", "B": None, "V": 3}]
+    a = [{"A": "1", "B": "x", "V": 1}, {"A": "1", "B": "y", "V": 9}, {"A": "2", "B": None, "V": 4}]
+    ctx = mk(e, a, sources={"s": [{"A": "1", "B": "y", "Z": 0}, {"A": "2", "B": None, "Z": 0}, {"A": "1", "B": "x", "Z": 5}]})
+    scope = {
+        "sql": f"SELECT {key_expr(['A', 'B'], 'x')} FROM src_s x WHERE x.Z = 0",
+        "desc": "Z zero",
+        "restrict": {"actual": ["A", "B"], "expected": ["A", "B"]},
+    }
+    r = run_check(ctx, {"type": "COLUMN_MATCH", "column": "V", "keys": ["A", "B"], "scope": scope})
+    assert (
+        r.status == "FAIL" and r.metrics["scope_records"] == 2 and r.metrics["mismatches"] == 2
+    )  # (1,y) and (2,null); (1,x) is out of scope

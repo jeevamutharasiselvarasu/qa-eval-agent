@@ -65,7 +65,10 @@ class QARun(Base):
     comparison: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # weight of each class in the weighted quality score, e.g. {"VALIDATION": 70, "VERIFICATION": 30}; reporting only
     vv_weights: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    target_contract: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # agreed target structure (contract.py)
+    target_contract: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    test_ids: Mapped[dict | None] = mapped_column(
+        JSON, nullable=True
+    )  # stable test IDs: {signature: id} (test_ids.py)  # agreed target structure (contract.py)
     status: Mapped[str] = mapped_column(String(48), default="RUN_CREATED", index=True)
     exception_state: Mapped[str | None] = mapped_column(String(48), nullable=True)
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -238,6 +241,7 @@ class TestCase(Base):
     category: Mapped[str] = mapped_column(String(48))
     title: Mapped[str] = mapped_column(String(300))
     description: Mapped[str] = mapped_column(Text, default="")
+    scenario: Mapped[str] = mapped_column(Text, default="")  # the situation it looks at (testcase_text.scenario)
     preconditions: Mapped[str] = mapped_column(Text, default="")
     steps: Mapped[list] = mapped_column(JSON, default=list)
     expected_result: Mapped[str] = mapped_column(Text, default="")
@@ -348,6 +352,49 @@ class FailureAnalysis(Base):
     test_case_id: Mapped[str] = mapped_column(String(32))
     provider: Mapped[str] = mapped_column(String(32))
     payload: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Defect(Base):
+    """A defect drafted from failed tests that share one cause. Posted to Jira only after an explicit confirmation."""
+
+    __tablename__ = "qa_defects"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("DEF"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("qa_runs.id", ondelete="CASCADE"), index=True)
+    group_key: Mapped[str] = mapped_column(String(200))  # the cause the failed tests share (or one test id)
+    execution_id: Mapped[str] = mapped_column(String(32))  # the execution it was last drafted / verified from
+    test_case_ids: Mapped[list] = mapped_column(JSON, default=list)
+    title: Mapped[str] = mapped_column(String(300))
+    description: Mapped[str] = mapped_column(Text)
+    severity: Mapped[str] = mapped_column(String(16), default="MAJOR")
+    likely_cause: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="DRAFT")  # DRAFT | POSTED | FIXED | REOPENED | DISCARDED
+    edited: Mapped[bool] = mapped_column(Boolean, default=False)  # edited by a person: not overwritten by a redraft
+    jira_key: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    jira_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    history: Mapped[list] = mapped_column(JSON, default=list)  # [{at, by, event, execution}]
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Schedule(Base):
+    """A scheduled regression run of a QA run (scheduler.py). Times are the server's local time."""
+
+    __tablename__ = "qa_schedules"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("SCH"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("qa_runs.id", ondelete="CASCADE"), unique=True, index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    frequency: Mapped[str] = mapped_column(String(16), default="DAILY")  # HOURLY | DAILY | WEEKLY
+    time: Mapped[str] = mapped_column(String(5), default="06:00")  # HH:MM (minute only, for HOURLY)
+    days: Mapped[list] = mapped_column(JSON, default=list)  # WEEKLY: MON..SUN
+    every_hours: Mapped[int] = mapped_column(Integer, default=1)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=False), nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_result: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    last_execution_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    history: Mapped[list] = mapped_column(JSON, default=list)  # the last 20 scheduled runs
+    created_by: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

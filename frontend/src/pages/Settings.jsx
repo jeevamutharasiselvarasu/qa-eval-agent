@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { PlugZap, Save, CheckCircle2, XCircle, KeyRound } from 'lucide-react'
 import { api } from '../api.js'
 import { Alert, Badge, Btn, Card, Loading, PageHeader, fmtDate, useAction, useLoad } from '../components/ui.jsx'
+import DbConnections from '../components/DbConnections.jsx'
 
 export default function Settings({ meta, onSaved }) {
   const [cfg, reload] = useLoad(() => api.get('/settings/jira'), [])
@@ -30,7 +31,7 @@ export default function Settings({ meta, onSaved }) {
 
   return (
     <div>
-      <PageHeader title="Settings" description="Connect the app to your Jira Cloud site. Changes apply to the next Jira retrieval." />
+      <PageHeader title="Settings" description="Connect the app to your Jira Cloud site and to the databases it reads sources and targets from." />
       <div className="grid g2" style={{ gridTemplateColumns: 'minmax(0,1.4fr) minmax(0,1fr)' }}>
         <Card title="Jira connection" actions={<Badge s={cfg.mode === 'cloud' ? 'APPROVED' : 'MOCK'}>{cfg.mode === 'cloud' ? 'Connected to Jira Cloud' : 'Using sample tickets'}</Badge>}
           sub={cfg.source === 'settings' ? `Saved by ${cfg.updated_by} · ${fmtDate(cfg.updated_at)}` : 'Currently from the .env file / defaults'}>
@@ -82,6 +83,7 @@ export default function Settings({ meta, onSaved }) {
           </Card>
         </div>
       </div>
+      <div className="mt"><DbConnections isAdmin={isAdmin} /></div>
     </div>
   )
 }

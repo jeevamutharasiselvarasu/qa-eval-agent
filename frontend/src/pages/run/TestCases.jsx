@@ -52,13 +52,17 @@ export const CATEGORIES = [
   ['Statistical validation', 'Counts, distinct values, sum, minimum and maximum per column pair.'],
 ]
 
+/** A category for people: 'EDGE_CASE' -> 'Edge case' (standalone categories are already words). */
+export const catLabel = (c) => !c ? '' : c === c.toUpperCase() ? (c.charAt(0) + c.slice(1).toLowerCase()).replaceAll('_', ' ') : c
+
 /** Every field of a test case: scenario, steps, expected result and its measurable acceptance criterion. */
 export function TestDetail({ t, onClose }) {
   return (
     <Modal title={`${t.id} · ${t.title}`} onClose={onClose} footer={<button className="btn" onClick={onClose}>Close</button>}>
       <dl className="kv">
-        <dt>Category</dt><dd>{t.category}</dd>
+        <dt>Category</dt><dd>{catLabel(t.category)}</dd>
         <dt>Type</dt><dd><TypeBadge t={t.test_type} /></dd>
+        {t.scenario && <><dt>Scenario</dt><dd>{t.scenario}</dd></>}
         {t.description && t.description !== t.title && <><dt>Description</dt><dd>{t.description}</dd></>}
         <dt>Preconditions</dt><dd>{t.preconditions || '—'}</dd>
         <dt>Steps</dt><dd><ol style={{ margin: 0, paddingLeft: 18 }}>{(t.steps || []).map((x, i) => <li key={i}>{x}</li>)}</ol></dd>

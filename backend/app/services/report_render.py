@@ -526,7 +526,8 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
         ],
         [
             ("test_case_id", "Test case ID"),
-            ("title", "Test scenario"),
+            ("title", "Test case"),
+            ("scenario", "Scenario"),
             ("vv", "Verification / Validation"),
             ("test_category", "Category"),
             ("classification", "Positive / Negative"),

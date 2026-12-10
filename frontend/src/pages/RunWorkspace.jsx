@@ -13,6 +13,7 @@ import TestCases from './run/TestCases.jsx'
 import Results from './run/Results.jsx'
 import AuditTrail from './run/AuditTrail.jsx'
 import NotCovered from './run/NotCovered.jsx'
+import Defects from './run/Defects.jsx'
 
 export const RunCtx = createContext(null)
 
@@ -21,9 +22,9 @@ export const useRun = () => useContext(RunCtx)
 // the straight flow (numbered, per validation mode) and two reference tabs
 const TABS = {
   JIRA: [['overview', 'Overview'], ['requirements', '1 · Requirements'], ['studio', '2 · SQL'], ['tests', '3 · Test cases'],
-    ['results', '4 · Results & report'], ['|'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']],
+    ['results', '4 · Results & report'], ['|'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']],
   STANDALONE: [['overview', 'Overview'], ['configure', '1 · Configure'], ['tests', '2 · Test cases'],
-    ['results', '3 · Results & report'], ['|'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']],
+    ['results', '3 · Results & report'], ['|'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']],
 }
 
 export default function RunWorkspace({ meta }) {
@@ -51,7 +52,7 @@ export default function RunWorkspace({ meta }) {
         </>} />
       <div className="tabs">
         {tabs.map(([k, l]) => k === '|' ? <span key="sep" className="grow" /> : (
-          <NavLink key={k} to={`/runs/${runId}/${k}`} className={['not-covered', 'profiling', 'audit'].includes(k) ? 'secondary' : ''}>
+          <NavLink key={k} to={`/runs/${runId}/${k}`} className={['defects', 'not-covered', 'profiling', 'audit'].includes(k) ? 'secondary' : ''}>
             {done[k]?.done && <CheckCircle2 size={14} className="tick" aria-label="done" />}{l}
             {k === 'requirements' && run.counts.open_items > 0 && <Badge s="OPEN" title="Items that need your input">{run.counts.open_items}</Badge>}
             {k === 'configure' && run.standalone && !run.standalone.configured && <Badge s="OPEN" title="Not saved yet">To do</Badge>}
@@ -75,6 +76,7 @@ export default function RunWorkspace({ meta }) {
         <Route path="report" element={<Navigate to="../results" replace />} />
         <Route path="audit" element={<AuditTrail />} />
         <Route path="not-covered" element={<NotCovered />} />
+        <Route path="defects" element={<Defects />} />
       </Routes>
     </RunCtx.Provider>
   )

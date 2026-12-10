@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Download, FlaskConical, CircleDashed } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Download, FlaskConical, CircleDashed, PlusCircle } from 'lucide-react'
 import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, Empty, Loading, useLoad } from '../../components/ui.jsx'
@@ -19,6 +20,14 @@ export default function NotCovered() {
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(null)
   const canGenerate = meta?.role !== 'viewer'
+  const navigate = useNavigate()
+  const startRun = async () => {
+    setBusy('new'); setErr(null)
+    try {
+      const r = await api.post(`/runs/${runId}/synthetic-data/new-run`)
+      navigate(`/runs/${r.run_id}/profiling`)
+    } catch (e) { setErr(e.message) } finally { setBusy(null) }
+  }
   const go = async (what) => {
     setBusy(what); setErr(null)
     try {
@@ -36,6 +45,15 @@ export default function NotCovered() {
         actions={canGenerate && list.length > 0 && <div className="row wrap gap-s">
           <Btn icon={FlaskConical} busy={busy === 'gen'} onClick={() => go('gen')}>{syn ? 'Regenerate synthetic data' : 'Generate synthetic data'}</Btn>
           <Btn className="primary" icon={Download} busy={busy === 'dl'} onClick={() => go('dl')}>Download source and target</Btn></div>} flush>
+        {list.length > 0 && <div className="card-b">
+          <div className="small"><b>How to use the synthetic data</b></div>
+          <ol className="small" style={{ margin: '6px 0 0', paddingLeft: 20 }}>
+            <li><b>Generate</b> the synthetic source files (they contain the situations listed below).</li>
+            <li>Run <b>your pipeline</b> (the code under test) on those source files. The synthetic target in the download is what the reference SQL (or, standalone, the source copied as configured) produces: use it only to compare by eye, never as the target under test.</li>
+            <li><b>Start a new run on the synthetic sources</b>: it copies this run's setup (requirements, SQL, configuration, data contract) and uploads the synthetic sources. Upload your pipeline's output there as the target and run the tests.</li>
+          </ol>
+          {canGenerate && <div className="row mt-s"><Btn icon={PlusCircle} busy={busy === 'new'} onClick={startRun}>Start a new run on the synthetic sources</Btn></div>}
+        </div>}
         {err && <div className="card-b"><Alert kind="err">{err}</Alert></div>}
         {syn && <div className="card-b row wrap gap-s small">
           <span className="muted">Synthetic data:</span>

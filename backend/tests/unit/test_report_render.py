@@ -208,8 +208,8 @@ def test_excel_workbook_has_a_summary_and_formatted_tables(tmp_path):
     assert s["A1"].value == "QA validation report" and s["B4"].value == "Failed"
     assert s["B7"].value == "Jira-driven validation"
     tr = wb["Test results"]
-    assert [c.value for c in tr[1]][:5] == ["Test case ID", "Test scenario", "Verification / Validation", "Category", "Positive / Negative"]
-    assert tr["E2"].value == "Positive" and tr["G3"].value == "Only records with a null customers.NAME"
+    assert [c.value for c in tr[1]][:5] == ["Test case ID", "Test case", "Scenario", "Verification / Validation", "Category"]
+    assert tr["F2"].value == "Positive" and tr["H3"].value == "Only records with a null customers.NAME"
     assert tr.freeze_panes == "A2" and tr.tables and tr.page_setup.orientation == "landscape"
     status_col = [c.value for c in tr[1]].index("Status") + 1
     assert tr.cell(row=2, column=status_col).fill.fgColor.rgb.endswith("FDECEA")  # failed result highlighted

@@ -293,6 +293,32 @@ def conclusion(summary: dict, results: list[dict]) -> dict:
     }
 
 
+class _TestCases(dict):
+    """Test cases by id. A result of an earlier execution can name a test case that a later rebuild of the pack
+    removed (for example after a data contract was uploaded): its result stays in the report under a placeholder."""
+
+    def __missing__(self, tid: str):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            id=tid,
+            title=f"{tid} (no longer in the test pack)",
+            category="",
+            severity="",
+            acceptance="",
+            basis="",
+            test_type="",
+            ac_ids=[],
+            requirement_ids=[],
+            scenario="",
+            expected_result="",
+            validation={},
+            state="READY",
+            status="ACCEPTED",
+            selected=False,
+        )
+
+
 def collect(db: Session, run: QARun, execution_ids: list[str] | None = None) -> dict:
     execs = list(db.scalars(select(Execution).where(Execution.run_id == run.id).order_by(Execution.created_at.desc())))
     if execution_ids:
@@ -304,7 +330,7 @@ def collect(db: Session, run: QARun, execution_ids: list[str] | None = None) -> 
                 latest[e.track] = e
         execs = list(latest.values())
     ex_ids = [e.id for e in execs]
-    tcs = {t.id: t for t in db.scalars(select(TestCase).where(TestCase.run_id == run.id))}
+    tcs = _TestCases({t.id: t for t in db.scalars(select(TestCase).where(TestCase.run_id == run.id))})
     results = list(db.scalars(select(TestResult).where(TestResult.execution_id.in_(ex_ids))))
     fa = list(db.scalars(select(FailureAnalysis).where(FailureAnalysis.execution_id.in_(ex_ids))))
     jira = db.scalars(select(JiraIssue).where(JiraIssue.run_id == run.id)).first()
@@ -446,6 +472,8 @@ def collect(db: Session, run: QARun, execution_ids: list[str] | None = None) -> 
                 "category": tcs[r.test_case_id].category,
                 "scope": (tcs[r.test_case_id].validation.get("scope") or {}).get("desc", ""),
                 "title": tcs[r.test_case_id].title,
+                "scenario": tcs[r.test_case_id].scenario or "",
+                "expected_result": tcs[r.test_case_id].expected_result or "",
                 "test_category": tcs[r.test_case_id].category,
                 "classification": classify(tcs[r.test_case_id]),
                 "vv": coverage_svc.LABEL[coverage_svc.of(tcs[r.test_case_id])],
@@ -535,8 +563,20 @@ def _failure_row(f: FailureAnalysis, tc: TestCase | None, r: TestResult | None) 
         "actual_result": r.message if r else "",
         "ai_observation": p.get("likely_explanations") or [],
         "ai_recommendation": p.get("recommended_checks") or [],
-        "confirmed_root_cause": p.get("confirmed_root_cause") or "",
+        "confirmed_root_cause": p.get("confirmed_root_cause") or _verified_cause(p.get("root_cause")),
     }
+
+
+def _verified_cause(rc: dict | None) -> str:
+    """The root cause the investigation verified (a variation that reproduces the target), as one sentence."""
+    if not rc or not (rc.get("explanations") or rc.get("record_specific")):
+        return ""
+    if rc.get("explanations"):
+        e = rc["explanations"][0]
+        return (
+            f"{e['change']} (verified: reproduces {e['explains']} of {e['of']} and agrees with {e['consistent']} of {e['of_other']} others)"
+        )
+    return rc.get("summary", "")
 
 
 def _coverage_columns(cov: dict) -> dict:

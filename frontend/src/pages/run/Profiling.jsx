@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react'
-import { RefreshCw, Upload, Eye, Trash2, Cloud, DownloadCloud, Settings2 } from 'lucide-react'
+import { RefreshCw, Upload, Eye, Trash2, Cloud, DownloadCloud, Settings2, Database } from 'lucide-react'
 import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, DataTable, Empty, Loading, Modal, useAction, useLoad, useToast } from '../../components/ui.jsx'
 import BlobPath, { StoragePath, blobName } from '../../components/BlobPath.jsx'
 import { FileOptions, appendOpts, headerDoubtful, isExcel, optsOf, readSummary } from '../../components/FileOptions.jsx'
 import DataContract from '../../components/DataContract.jsx'
+import BlankSettings from '../../components/BlankSettings.jsx'
+import SqlTablePicker from '../../components/SqlTablePicker.jsx'
 
 export default function Profiling() {
   const { runId, run, reload: reloadRun, meta } = useRun()
@@ -32,6 +34,12 @@ export default function Profiling() {
     setAdding(null); await api.post(`/runs/${runId}/profile`); refresh()
   }, `${adding?.role === 'target' ? 'Target replaced' : sa ? 'Source replaced' : 'Source added'}; ${rechecked}`)
 
+  const addSql = (spec) => act('sql', async () => {
+    setErr(null)
+    try { await api.post(`/runs/${runId}/datasets/${adding.role}/sql`, spec) } catch (e) { fail(e) }
+    setAdding(null); await api.post(`/runs/${runId}/profile`); refresh()
+  }, `${adding?.role === 'target' ? 'Target' : 'Source'} read from the database; ${rechecked}`)
+
   const reread = () => act('rr', async () => {
     setErr(null)
     let r
@@ -49,8 +57,10 @@ export default function Profiling() {
     toast(r.unchanged ? `${d.alias}: no change in storage` : `${d.alias} reloaded (${r.dataset.row_count} rows); requirements re-checked`, 'ok')
   })
 
+  const synth = run?.settings?.synthetic_of
   return (
     <div className="col">
+      {synth && run.settings.synthetic_pending && <Alert kind="info"><b>Run on synthetic data.</b> The source files were generated from {synth} to recreate the test cases its data did not cover. Run your pipeline on them and upload its output with <b>Replace target</b>: {sa ? "the original run's configuration is then applied" : 'the requirements and the SQL of the original run are then applied'} and the test pack is built.</Alert>}
       <Card title="Data files" sub={sa ? 'One source file and one target file. Originals are stored read-only with content fingerprints. Uploading a file replaces the current one, re-checks the saved configuration and rebuilds the test pack.'
           : 'The uploaded source and target files. Originals are stored read-only with content fingerprints. Changing the files re-checks the requirements and, when they are complete, regenerates the SQL.'}
         actions={<>
@@ -89,11 +99,17 @@ export default function Profiling() {
         )}
       </Card>
 
-      {adding && <Modal title={adding.role === 'target' ? 'Replace the target file' : sa ? 'Replace the source file' : 'Add a source file'} onClose={() => setAdding(null)}>
+      {adding && <Modal title={adding.role === 'target' ? 'Replace the target' : sa ? 'Replace the source' : 'Add a source'} onClose={() => setAdding(null)}>
         <div className="seg mb" role="tablist">
           <button role="tab" aria-selected={adding.from === 'file'} className={adding.from === 'file' ? 'on' : ''} onClick={() => setAdding(a => ({ ...a, from: 'file' }))}><Upload size={13} />Upload file</button>
           <button role="tab" aria-selected={adding.from === 'blob'} className={adding.from === 'blob' ? 'on' : ''} onClick={() => setAdding(a => ({ ...a, from: 'blob' }))}><Cloud size={13} />Azure storage path</button>
+          <button role="tab" aria-selected={adding.from === 'sql'} className={adding.from === 'sql' ? 'on' : ''} onClick={() => setAdding(a => ({ ...a, from: 'sql' }))}><Database size={13} />Database table</button>
         </div>
+        {adding.from === 'sql' ? <>
+          <SqlTablePicker busy={busy === 'sql'} addLabel={adding.role === 'target' || sa ? 'Replace with this table' : 'Add this table'} onAdd={addSql} />
+          {err && <div className="mt"><Alert kind="err">{err}</Alert></div>}
+          <div className="tiny muted mt-s">The rows are read once into a snapshot, with the database's own column types. <b>Reload</b> on the Data files list reads the table again.</div>
+        </> : <>
         {adding.from === 'file' ? <div className="row gap-s mb">
           <Btn icon={Upload} onClick={() => fileRef.current.click()}>{adding.file ? 'Choose another file' : 'Choose file'}</Btn>
           <span className="small">{adding.file ? <><b>{adding.file.name}</b> <span className="muted">({(adding.file.size / 1024).toFixed(1)} KB)</span></> : <span className="muted">CSV, TXT/TSV, XLSX, JSON, Parquet</span>}</span>
@@ -110,6 +126,7 @@ export default function Profiling() {
           <button className="btn" onClick={() => setAdding(null)}>Cancel</button>
           <Btn className="primary" icon={Upload} busy={busy === 'up'} disabled={adding.from === 'file' ? !adding.file : !adding.path} onClick={add}>
             {adding.role === 'target' || sa ? 'Replace' : 'Add'}</Btn></div>
+        </>}
         {(adding.role === 'target' || sa) && <div className="tiny muted mt-s">The current {adding.role === 'target' ? 'target' : 'source'} file is replaced. {sa ? 'The saved configuration is kept when its columns still fit, and the test pack is rebuilt.' : 'The requirements are re-checked.'}</div>}
       </Modal>}
       {reading && <Modal title={`Read options · ${reading.d.filename}`} onClose={() => setReading(null)}>
@@ -124,6 +141,8 @@ export default function Profiling() {
         <div className="tiny muted mt-s">The stored file is read again with these options; nothing is uploaded. {sa ? 'The saved configuration is kept when its columns still fit, and the test pack is rebuilt.' : 'The requirements are re-checked.'} If the file cannot be read this way, the current version is kept.</div>
       </Modal>}
       <DataContract runId={runId} canEdit={meta?.role !== 'viewer'} onChange={reloadRun} />
+      <BlankSettings runId={runId} settings={run?.settings} canEdit={meta?.role !== 'viewer'} onSaved={() => { reloadRun(); toast('Saved; the test pack was rebuilt', 'ok') }}
+        columns={(profiles || []).find(x => x.dataset.role === 'TARGET')?.dataset.columns.map(c => c.name) || []} />
       {preview && <Modal title={`Preview · ${preview.d.alias}`} onClose={() => setPreview(null)}><DataTable columns={preview.data.columns} rows={preview.data.rows} /></Modal>}
     </div>
   )

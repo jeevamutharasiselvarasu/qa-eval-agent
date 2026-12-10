@@ -223,6 +223,6 @@ def test_edge_case_tests_catch_a_buggy_developer_pipeline(client, tmp_path):
     rid, _ = _new_run(client, target=buggy)
     done = _approve_and_run(client, rid)
     failed = {r["title"] for r in done[0]["results"] if r["status"] == "FAIL"}
-    assert any("handles unusual text" in t for t in failed)  # missing TRIM
-    assert any(t.startswith("NET_AMOUNT in the uploaded target follows") for t in failed)  # discount ignored
+    assert any("is correct for unusual text" in t for t in failed)  # missing TRIM
+    assert any(t.startswith("Validate that NET_AMOUNT in the target equals") for t in failed)  # discount ignored
     assert any("no matching transactions are kept" in t for t in failed)  # filter after LEFT JOIN drops customers

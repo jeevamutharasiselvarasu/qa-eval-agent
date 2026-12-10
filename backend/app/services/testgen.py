@@ -22,8 +22,9 @@ from sqlalchemy.orm import Session
 from ..core.common import audit, set_state
 from ..models import ColumnMapping, Dataset, QARun, Requirement, RequirementGap, TestCase
 from . import testcase_text
-from .contract import semantics, test_specs
+from .contract import blank_is_null, semantics, test_specs
 from .rule_model import base_key, build_model, right_key
+from .validation import key_expr
 
 OPEN = ("OPEN", "BLOCKED", "ACCEPTED_LIMITATION")  # a limitation keeps dependent tests BLOCKED
 
@@ -89,18 +90,65 @@ class _Scopes:
         self.right = m.join["right"] if m.join else None
         self.rk = right_key(m)
         self.ok = bool(self.bk and self.tk)
+        # a composite target key whose every column comes straight from a base-source column: record-level edge cases
+        # name records by all key columns (key_expr); the key-structure tests stay single-key only
+        self.tkeys = list(ctx.keys)
+        self.bkeys = self._base_cols(ctx) if len(self.tkeys) > 1 else None
+        self.composite = bool(self.bkeys)
+        self.ok_rows = self.ok or self.composite
+        bcols = [c["name"] for c in m.columns.get(m.base, [])] if m.base else []
+        jk = (m.join or {}).get("keys") or []
+        self.bj = next((c for c in bcols if jk and c.upper() == jk[0].upper()), None)  # base column of the join
+
+    def _base_cols(self, ctx: _Ctx) -> list[str] | None:
+        out = []
+        bcols = {c["name"].upper(): c["name"] for c in self.m.columns.get(self.base, [])} if self.base else {}
+        find = getattr(ctx, "mapping_for", None)
+        if not find:
+            return None
+        for k in self.tkeys:
+            mp = find(k)
+            src = mp.source_columns if mp else []
+            if len(src) != 1 or "." not in src[0] or src[0].split(".", 1)[0] != self.base:
+                return None
+            col = bcols.get(src[0].split(".", 1)[1].upper())
+            if not col:
+                return None
+            out.append(col)
+        return out
+
+    def kx(self, a: str) -> str:
+        return key_expr(self.bkeys, a) if self.composite else f"{a}.{_q(self.bk)}"
+
+    def restrict(self) -> dict:
+        k = self.tkeys if self.composite else self.tk
+        return {"actual": k, "expected": k}
 
     def keys_where(self, alias: str, pred: str) -> str | None:
         """Keys of records whose `alias` rows satisfy pred (pred uses x.<column>)."""
         if alias == self.base:
-            return f"SELECT x.{_q(self.bk)} FROM {_q('src_' + alias)} x WHERE {pred}"
+            return f"SELECT {self.kx('x')} FROM {_q('src_' + alias)} x WHERE {pred}"
         if alias == self.right and self.rk:
+            if self.composite:
+                if not self.bj:
+                    return None
+                return (
+                    f"SELECT {self.kx('b')} FROM {_q('src_' + self.base)} b WHERE b.{_q(self.bj)} IN "
+                    f"(SELECT x.{_q(self.rk)} FROM {_q('src_' + alias)} x WHERE {pred})"
+                )
             return f"SELECT x.{_q(self.rk)} FROM {_q('src_' + alias)} x WHERE {pred}"
         return None
 
     def no_match(self) -> str | None:
         if not (self.right and self.rk):
             return None
+        if self.composite:
+            if not self.bj:
+                return None
+            return (
+                f"SELECT {self.kx('b')} FROM {_q('src_' + self.base)} b WHERE NOT EXISTS (SELECT 1 FROM "
+                f"{_q('src_' + self.right)} r WHERE r.{_q(self.rk)} = b.{_q(self.bj)})"
+            )
         return (
             f"SELECT b.{_q(self.bk)} FROM {_q('src_' + self.base)} b WHERE NOT EXISTS (SELECT 1 FROM "
             f"{_q('src_' + self.right)} r WHERE r.{_q(self.rk)} = b.{_q(self.bk)})"
@@ -109,6 +157,13 @@ class _Scopes:
     def multi_match(self) -> str | None:
         if not (self.right and self.rk) or self.m.right_unique:
             return None
+        if self.composite:
+            if not self.bj:
+                return None
+            return (
+                f"SELECT {self.kx('b')} FROM {_q('src_' + self.base)} b WHERE b.{_q(self.bj)} IN "
+                f"(SELECT {_q(self.rk)} FROM {_q('src_' + self.right)} GROUP BY 1 HAVING COUNT(*) > 1)"
+            )
         return f"SELECT {_q(self.rk)} FROM {_q('src_' + self.right)} GROUP BY 1 HAVING COUNT(*) > 1"
 
     def duplicate_base(self) -> str:
@@ -150,8 +205,9 @@ def _guards(ctx: _Ctx, m: ColumnMapping) -> tuple[list[dict], str | None]:
 
 
 class _Builder:
-    def __init__(self, ctx: _Ctx):
+    def __init__(self, ctx: _Ctx, ids=None):
         self.ctx = ctx
+        self.ids = ids
         self.out: list[TestCase] = []
         self.counters: dict[str, int] = {}
         self.seen: set[tuple] = set()
@@ -195,7 +251,7 @@ class _Builder:
         if not scope:
             self.covered |= gives
         n = self.counters[group] = self.counters.get(group, 0) + 1
-        tid = f"TC-{group}-{n:02d}"
+        tid = self.ids.id_for(group, validation) if self.ids else f"TC-{group}-{n:02d}"
         req_ids = sorted(set(req_ids))
         ac_ids = [group] if group.startswith("AC") else []  # general and logic checks stay in their own groups
         steps = testcase_text.steps(validation, "JIRA")
@@ -206,13 +262,14 @@ class _Builder:
             track="ACTUAL",
             category=category,
             test_type=test_type,
-            title=title,
-            description=description or title,
+            title=testcase_text.phrase(title, validation),
+            description=description or testcase_text.phrase(title, validation),
+            scenario=testcase_text.scenario(validation, category),
             validation=validation,
             ac_ids=ac_ids,
             requirement_ids=req_ids,
             mapping_ids=sorted(set(map_ids)),
-            expected_result=expected,
+            expected_result=testcase_text.expected_text(expected, validation),
             priority=priority,
             severity=severity,
             rationale=rationale,
@@ -221,7 +278,7 @@ class _Builder:
             status="ACCEPTED",
             preconditions=testcase_text.preconditions("JIRA", validation),
             acceptance=testcase_text.acceptance(validation),
-            steps=steps,
+            steps=testcase_text.tidy_steps(steps),
             basis=basis or ("ACCEPTANCE_CRITERIA" if group.startswith("AC") else "GENERAL"),
         )
         self.out.append(tc)
@@ -301,7 +358,7 @@ def _verification(b: _Builder, ctx: _Ctx, sources: list) -> None:
         "CRITICAL",
     )
     if contract:  # the agreed structure: declared types, length, precision, NOT NULL, key, allowed values, names, order
-        for t in test_specs(contract):
+        for t in test_specs(contract, ctx.run.settings):
             b.add(
                 V,
                 t["test_type"],
@@ -355,8 +412,10 @@ def _verification(b: _Builder, ctx: _Ctx, sources: list) -> None:
         add(
             "null",
             "NEGATIVE",
-            f"{m.target_column} has the expected number of null or blank values",
-            {"type": "NULL_COUNT", "column": m.target_column},
+            f"{m.target_column} has the expected number of null"
+            + (" or blank values" if blank_is_null(ctx.run.settings, m.target_column) else " values (blank text is a value)"),
+            {"type": "NULL_COUNT", "column": m.target_column}
+            | ({} if blank_is_null(ctx.run.settings, m.target_column) else {"include_blank": False}),
             "Same null count as expected (0 when none are expected)",
             map_ids=[m.id],
             req_ids=m.requirement_ids,
@@ -479,9 +538,9 @@ def _column_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement, title: str) ->
         priority="P1",
     )
     S = _Scopes(ctx)
-    if not spec or not S.ok:
+    if not spec or not S.ok_rows:
         return
-    restrict = {"actual": S.tk, "expected": S.tk}
+    restrict = S.restrict()
 
     def scoped(ttype, sql, desc, ttl, why="", block=None, extra_req=()):
         if not sql:
@@ -495,7 +554,7 @@ def _column_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement, title: str) ->
             {**spec, "scope": _scope(sql, desc, restrict)},
             req_ids=rid + list(extra_req),
             map_ids=mids,
-            expected=f"{t} equals the rule's result for those records (skipped if the data has none)",
+            expected=f"{t} equals the rule's result for those records (not run if the data has none)",
             rationale=why,
             blocked=block or blocked,
         )
@@ -616,7 +675,7 @@ def _rule_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement) -> None:
                 f"{S.base} records with a duplicated {S.bk} in the source give one target row",
                 {**v, "scope": _scope(S.duplicate_base(), f"a {S.bk} that appears more than once in {S.base}", {"actual": S.tk})},
                 req_ids=rid,
-                expected="0 duplicate keys for those records (skipped if the data has none)",
+                expected="0 duplicate keys for those records (not run if the data has none)",
                 severity="CRITICAL",
             )
             if S.right:
@@ -628,7 +687,7 @@ def _rule_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement) -> None:
                     f"Records with several matching {S.right} rows still have one target row",
                     {**v, "scope": _scope(S.multi_match(), f"several matching {S.right} rows", {"actual": S.tk})},
                     req_ids=rid + jl["req"],
-                    expected="0 duplicate keys for those records (skipped if the data has none)",
+                    expected="0 duplicate keys for those records (not run if the data has none)",
                 )
     elif r.kind == "NOT_NULL":
         cols = r.spec.get("columns", [])
@@ -741,7 +800,7 @@ def _rule_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement) -> None:
         fails = S.keys_where(f["alias"], fail)
         passes = S.keys_where(f["alias"], pred)
         all_fail = f"{fails} EXCEPT {passes}" if fails and passes else None
-        restrict = {"actual": S.tk, "expected": S.tk}
+        restrict = S.restrict()
         for c in cols:
             spec, mp, blocked = _colspec(ctx, c)
             if not spec:
@@ -768,7 +827,7 @@ def _rule_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement) -> None:
                 {**spec, "scope": _scope(fails, f"{f['alias']} rows that fail {cond}", restrict)},
                 req_ids=rid,
                 map_ids=mids,
-                expected=f"{c} equals the rule's result for those records (skipped if the data has none)",
+                expected=f"{c} equals the rule's result for those records (not run if the data has none)",
                 blocked=blocked,
             )
             if all_fail:
@@ -781,7 +840,7 @@ def _rule_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement) -> None:
                     {**spec, "scope": _scope(all_fail, f"only {f['alias']} rows that fail {cond}", restrict)},
                     req_ids=rid,
                     map_ids=mids,
-                    expected=f"{c} equals the rule's result (defaults apply; skipped if the data has none)",
+                    expected=f"{c} equals the rule's result (defaults apply; not run if the data has none)",
                     blocked=blocked,
                 )
     elif r.kind == "JOIN":
@@ -910,13 +969,17 @@ def generate_test_pack(db: Session, run: QARun, actor: str) -> list[TestCase]:
     ctx = _Ctx(db, run)
     if not ctx.target:
         raise ValueError("Upload the target dataset first")
+    from .test_ids import IdAllocator
+
     deselected = set()
-    for t in db.scalars(select(TestCase).where(TestCase.run_id == run.id)):
+    old = list(db.scalars(select(TestCase).where(TestCase.run_id == run.id)))
+    ids = IdAllocator(run, old)
+    for t in old:
         if t.selected is False:
             deselected.add(t.id)
         db.delete(t)
     db.flush()
-    b = _Builder(ctx)
+    b = _Builder(ctx, ids)
     _general(b, ctx)
     by_ac: dict[str, list[Requirement]] = {}
     for r in ctx.reqs.values():
@@ -958,6 +1021,7 @@ def generate_test_pack(db: Session, run: QARun, actor: str) -> list[TestCase]:
     logic_tests.generate(b, ctx, current_version(db, run.id))
     # verification last: checks an acceptance criterion or the logic already covers are not repeated
     _verification(b, ctx, [d for d in db.scalars(select(Dataset).where(Dataset.run_id == run.id, Dataset.role == "SOURCE"))])
+    ids.save()
     for t in b.out:
         t.selected = t.id not in deselected  # a rebuilt pack keeps the user's choice (test IDs are stable)
         db.add(t)

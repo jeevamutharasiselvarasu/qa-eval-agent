@@ -20,6 +20,8 @@ DEFAULT_SETTINGS = {
     "string_compare": {"trim": False, "case_insensitive": False},
     "max_evidence_rows": 200,
     "mask_sensitive_in_reports": True,
+    "blank_is_null": True,  # null checks count blank text ('' or spaces) as null ...
+    "blank_allowed_columns": [],  # ... except in these columns, where a blank is a valid value
 }
 
 

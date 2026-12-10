@@ -172,9 +172,9 @@ def steps(v: dict, mode: str) -> list[str]:
             "(SQL, Python or visual), named as the target columns"
         )
     else:
-        out.append("Run the approved SQL on the uploaded source files to build the expected target")
+        out.append("Run the reference SQL on the source data to build the expected target")
     if v.get("scope"):
-        out.append(f"Find the records in the uploaded data with {v['scope']['desc']} (not evaluable if there are none)")
+        out.append(f"Find the records in the uploaded data with {v['scope']['desc']} (the test is not run when there are none)")
     label = {
         "COLUMN_MATCH": f"Match target and expected records on {_keys(v)} and compare {v.get('column')}",
         "RECON_MISSING": f"Look up every expected record in the target file by {_keys(v)}",
@@ -197,4 +197,129 @@ def preconditions(mode: str, v: dict) -> str:
         if v.get("type") in ("COLUMN_MATCH", "RECON_MISSING", "RECON_EXTRA") or v.get("scope"):
             base += " A key is configured, so records can be matched."
         return base
-    return "Approved SQL and test pack; uploaded source and target files."
+    return "The reference SQL is generated from the requirements; the source and target data are uploaded or read from the database."
+
+
+# ------------------------------------------------------------------ phrasing: "Verify that ..." / "Validate that ..."
+LEAD_WORDS = (  # sentence-initial words that become lower case after "Verify that" / "Validate that"
+    "Every",
+    "Target",
+    "Source",
+    "Key",
+    "Column",
+    "Columns",
+    "Configured",
+    "Paired",
+    "No",
+    "Uploaded",
+    "The",
+    "Unmatched",
+    "Records",
+    "Primary",
+    "All",
+    "Only",
+    "Statistics",
+)
+_RULES = [  # (pattern on the generated title, clause); applied in order, first match wins
+    (r"^(\w+) in the uploaded target follows (.+)$", r"\1 in the target equals \2 for every record"),
+    (r"^(\w+) in the uploaded target equals (.+)$", r"\1 in the target equals \2 for every record"),
+    (r"^(\w+) for (\w+) records with no matching (\w+) is (.+)$", r"\1 is \4 for \2 records with no matching \3 row"),
+    (r"^(\w+) for (\w+) records with no matching (\w+)$", r"\1 is correct for \2 records with no matching \3 row"),
+    (r"^(\w+) for records whose (.+)$", r"\1 is correct for records whose \2"),
+    (r"^(\w+) handles unusual text: (.+)$", r"\1 is correct for unusual text (\2)"),
+    (r"^(\w+) counts the (\w+) rows with (.+)$", r"\1 includes only the \2 rows with \3"),
+    (r"^(\w+) ignores (\w+) rows that fail (.+)$", r"\1 excludes the \2 rows that fail \3"),
+    (
+        r"^(\w+) adds up every matching (\w+) row \(records with several matches\)$",
+        r"\1 adds up every matching \2 row for records with several matches",
+    ),
+    (r"^(\w+) rounds to (\d+) decimals correctly when (.+)$", r"\1 is rounded correctly to \2 decimals when \3"),
+    (r"^(\w+) when (\S+) is (null|zero)$", r"\1 is calculated correctly when \2 is \3 in the source"),
+    (r"^(\w+) when (.+)$", r"\1 is calculated correctly when \2"),
+    (r"^(\w+): counts and distinct values match the source$", r"the non-null and distinct value counts of \1 match the source"),
+    (r"^(\w+): counts, sum, minimum and maximum match the source$", r"the counts, sum, minimum and maximum of \1 match the source"),
+    (r"^Every (\S+) value has the expected data type$", r"every \1 value has the data type of the expected column"),
+    (r"^(\w+) has the expected number of null(.*)$", r"\1 has the expected number of null\2"),
+    (r"^(AC\d+): (.+)$", r"acceptance criterion \1 is met (manual check): \2"),
+]
+
+
+def clause(title: str) -> str:
+    """The generated title as the clause after 'Verify that' / 'Validate that'."""
+    import re
+
+    t = (title or "").strip().rstrip(".")
+    for pat, rep in _RULES:
+        if re.match(pat, t):
+            t = re.sub(pat, rep, t)
+            break
+    else:
+        first = t.split(" ", 1)[0]
+        if first in LEAD_WORDS:
+            t = t[0].lower() + t[1:]
+            if first == "Uploaded":
+                t = "the " + t[len("uploaded ") :]
+            elif first in ("Target", "Key", "Column", "Columns", "Configured", "Paired", "Primary", "Source"):
+                t = "the " + t
+    t = re.sub(r"\bthe uploaded target\b", "the target", t)
+    return re.sub(r"\buploaded target\b", "target", t)
+
+
+def phrase(title: str, validation: dict | None) -> str:
+    """'Verify that ...' for verification (structure) and 'Validate that ...' for validation (data) test cases."""
+    from .coverage import VERIFICATION, vv_class
+
+    lead = "Verify that" if vv_class(validation) == VERIFICATION else "Validate that"
+    if (title or "").startswith(("Verify that", "Validate that")):
+        return title
+    return f"{lead} {clause(title)}."
+
+
+def scenario(validation: dict | None, category: str = "") -> str:
+    """The situation a test case looks at, in a few words."""
+    v = validation or {}
+    t, col = v.get("type"), v.get("column")
+    if v.get("scope"):
+        d = v["scope"].get("desc", "")
+        return f"Records with {d}" if not d.startswith(("only", "a matching", "several")) else f"Records with {d}"
+    table = _table(v.get("table"))
+    return {
+        "FILE_CHECK": f"How {table} is written ({v.get('aspect', '').replace('_', ' ')})",
+        "ROW_COUNT": "Number of records in the target",
+        "SCHEMA_MATCH": "Columns and data types of the target",
+        "SCHEMA_EXPECTED": f"Target columns ({v.get('aspect', '')})",
+        "SCHEMA_CHECK": f"Target columns against the configuration ({v.get('aspect', '')})",
+        "CONTRACT_SCHEMA": f"Target columns against the data contract ({v.get('aspect', '')})",
+        "KEY_UNIQUE": f"Uniqueness of {' + '.join(v.get('columns') or [])} in {table}",
+        "NOT_NULL": f"Null values in {', '.join(v.get('columns') or [])}",
+        "NULL_COUNT": f"Null values in {col}",
+        "COLUMN_TYPE": f"Data type of {col}",
+        "DUPLICATE_ROWS": f"Duplicate records in {table}",
+        "COLUMN_MATCH": f"{col} for every matched record",
+        "RECON_MISSING": "Expected records missing from the target",
+        "RECON_EXTRA": "Target records that are not expected",
+        "KEY_COVERAGE": f"Every {v.get('base')} record in the target",
+        "UNMATCHED_DEFAULTS": "Records without a match in the joined data",
+        "KEY_SUBSET": "Records the logic allows into the target",
+        "AGGREGATE_MATCH": f"Statistics of {col}",
+        "ROW_RULE": v.get("description") or "User rule on every record",
+        "MANUAL": "Acceptance criterion without an automated check",
+    }.get(t) or (f"{col}: {_prop(v)}" if t == "VALUE_PROPERTY" else category or "Whole target")
+
+
+def expected_text(expected: str, validation: dict | None) -> str:
+    """The expected result as a sentence: a terse figure ('0 missing records') becomes the measurable criterion."""
+    e = (expected or "").strip()
+    if not e or e[0].isdigit() or len(e.split()) < 5:
+        return acceptance(validation or {})
+    return e[0].upper() + e[1:] + ("" if e.endswith((".", ")")) else ".")
+
+
+def tidy_steps(steps: list[str]) -> list[str]:
+    """Steps as sentences: capital letter, full stop, 'reference SQL' (approval is a separate sign-off)."""
+    out = []
+    for s in steps or []:
+        s = s.strip().replace("approved SQL", "reference SQL")
+        if s:
+            out.append(s[0].upper() + s[1:] + ("" if s.endswith((".", ")", ":")) else "."))
+    return out

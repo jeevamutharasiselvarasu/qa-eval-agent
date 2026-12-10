@@ -303,7 +303,7 @@ export default function Requirements() {
         {!p ? <Empty>Not retrieved yet.</Empty> : (
           <details>
             <summary className="small">Show the ticket (description, comments, attachments)</summary>
-            <div className="grid g2 mt">
+            <div className="grid g2 mt ticket-text">
               <div><h4 className="mb">Description</h4><div className="pre">{p.description}</div></div>
               <div className="col">
                 <div><h4 className="mb"><MessageSquareText size={13} /> Comments ({p.comments.length})</h4>

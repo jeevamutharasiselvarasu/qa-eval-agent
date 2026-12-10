@@ -29,6 +29,7 @@ export const headerDoubtful = (info = {}) => info.header !== false && info.heade
 
 /** One line saying how a stored file was read, from its parse_info. */
 export function readSummary(info = {}) {
+  if (info.format === 'sql') return `Database ${info.sql?.table ? `table ${info.sql.table}` : 'query'} on ${info.sql?.connection || '?'}${info.database ? ` (${info.database})` : ''}`
   const parts = []
   if (info.format) parts.push(String(info.format).toUpperCase())
   if (info.delimiter) parts.push(`${DELIMS[info.delimiter] || `'${info.delimiter}'`}-separated`)

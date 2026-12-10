@@ -24,7 +24,11 @@ async def lifespan(app: FastAPI):
     n = recover_interrupted()
     if n:
         log.warning("Marked %s interrupted execution(s) after restart; they can be retried.", n)
+    from .services import scheduler
+
+    scheduler.start_background()  # scheduled regression runs (QA_SCHEDULER=off disables it)
     yield
+    scheduler.stop_background()
 
 
 def create_app() -> FastAPI:

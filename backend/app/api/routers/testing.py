@@ -211,3 +211,19 @@ def approvals_post(run_id: str, body: ApprovalBody, db: DB, p: Approver):
         else:
             set_state(db, run, "AWAITING_APPROVAL", p.user)
     return row(a)
+
+
+@router.get("/runs/{run_id}/executions/compare")
+def executions_compare(run_id: str, db: DB, p: Viewer, head: str | None = None, base: str | None = None):
+    """This run's latest execution (or `head`) against the one before it (or `base`): fixed, still failing, new."""
+    from ...services import retest
+
+    return retest.compare(db, get_run(db, run_id, p), head, base)
+
+
+@router.post("/runs/{run_id}/retest")
+def run_retest(run_id: str, db: DB, p: Analyst):
+    """Re-test after a fix: the failed tests of the latest run and their related tests, in a new execution."""
+    from ...services import retest
+
+    return wf(retest.retest, db, get_run(db, run_id, p), p.user)

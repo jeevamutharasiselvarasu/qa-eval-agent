@@ -112,6 +112,6 @@ def test_second_scenario_composite_key_lookup_join_python_mode(client):
     client.post(f"/api/runs/{rid}/approvals", json={"artifact_type": "TEST_CASES", "decision": "APPROVED"})
     d = wait_exec(client, client.post(f"/api/runs/{rid}/execute/actual", json={}).json()["id"])
     fails = [r for r in d["results"] if r["status"] == "FAIL"]
-    assert [r["title"].split(" in the uploaded target")[0] for r in fails] == ["TOTAL_QTY"]
+    assert [r["title"].split(" in the target")[0].replace("Validate that ", "") for r in fails] == ["TOTAL_QTY"]
     assert fails[0]["evidence"]["sample"][0]["PRODUCT_CODE"] == "P-300"  # off-by-one planted; 0.004 revenue drift is within tolerance
     assert d["summary"]["ERROR"] == 0

@@ -5,7 +5,7 @@ import threading
 import time
 
 import pytest
-from conftest import SAMPLES, prepare_run, wait_exec
+from conftest import SAMPLES, C, core, prepare_run, wait_exec
 
 SA = SAMPLES / "standalone"
 
@@ -143,13 +143,13 @@ def test_standalone_flow_finds_every_planted_defect_without_jira(client, no_jira
     res = {r["test_case_id"]: r for r in ex["results"]}
     nc = {i["test_case"] for i in client.get(f"/api/runs/{rid}/data-coverage").json()["not_covered"]}
     assert not (nc & set(res)) and set(res) == {t["id"] for t in tcs} - nc  # not-covered tests are not executed
-    by_title = {t["title"]: res[t["id"]] for t in tcs if t["id"] in res}
-    assert by_title["No source record is missing from the target"]["status"] == "FAIL"  # C009
-    assert by_title["Target contains no additional records"]["status"] == "FAIL"  # C011
-    assert by_title["Key is unique in the target"]["status"] == "FAIL"  # C011 twice
-    assert by_title["CREDIT_LIMIT equals the source column CREDIT_LIMIT for every matched record"]["metrics"]["mismatches"] == 2
-    assert by_title["FIRST_NAME equals the source column FIRST_NAME for every matched record"]["status"] == "FAIL"  # 'Anita '
-    assert by_title["Every configured target column is present in the target file"]["status"] == "PASS"
+    by_title = {core(t["title"]): res[t["id"]] for t in tcs if t["id"] in res}
+    assert by_title[C("No source record is missing from the target")]["status"] == "FAIL"  # C009
+    assert by_title[C("Target contains no additional records")]["status"] == "FAIL"  # C011
+    assert by_title[C("Key is unique in the target")]["status"] == "FAIL"  # C011 twice
+    assert by_title[C("CREDIT_LIMIT equals the source column CREDIT_LIMIT for every matched record")]["metrics"]["mismatches"] == 2
+    assert by_title[C("FIRST_NAME equals the source column FIRST_NAME for every matched record")]["status"] == "FAIL"  # 'Anita '
+    assert by_title[C("Every configured target column is present in the target file")]["status"] == "PASS"
     assert nc and not any(r["status"] == "SKIPPED" and "Not applicable" in r["message"] for r in ex["results"])  # not covered: not run
     assert not no_jira
 
@@ -215,13 +215,13 @@ def test_missing_additional_columns_and_type_mismatch(client):
     _save(client, rid, cfg)
     ex = _run(client, rid)
     tcs = {t["id"]: t for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]}
-    res = {tcs[r["test_case_id"]]["title"]: r for r in ex["results"]}
+    res = {core(tcs[r["test_case_id"]]["title"]): r for r in ex["results"]}
     # LAST_NAME, EMAIL, ... exist only in the source: not mapping them is allowed
-    assert res["Every configured target column is present in the target file"]["status"] == "PASS"
-    extra = res["Every target column has a source column"]
+    assert res[C("Every configured target column is present in the target file")]["status"] == "PASS"
+    extra = res[C("Every target column has a source column")]
     assert extra["status"] == "FAIL" and "EXTRA" in extra["message"]
-    assert res["Paired columns have compatible data types"]["status"] == "FAIL"  # CREDIT_LIMIT is text in the target
-    assert res["Every CREDIT_LIMIT value is a valid decimal"]["status"] == "FAIL"  # 'lots'
+    assert res[C("Paired columns have compatible data types")]["status"] == "FAIL"  # CREDIT_LIMIT is text in the target
+    assert res[C("Every CREDIT_LIMIT value is a valid decimal")]["status"] == "FAIL"  # 'lots'
 
 
 def test_null_values_and_header_problems_in_the_target(client):
@@ -232,9 +232,9 @@ def test_null_values_and_header_problems_in_the_target(client):
     _save(client, rid, cfg)
     ex = _run(client, rid)
     tcs = {t["id"]: t for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]}
-    res = {tcs[r["test_case_id"]]["title"]: r for r in ex["results"]}
-    assert res["EMAIL is never empty in the target"]["status"] == "FAIL"
-    header = res["Target header has no duplicate or blank column names"]
+    res = {core(tcs[r["test_case_id"]]["title"]): r for r in ex["results"]}
+    assert res[C("EMAIL is never empty in the target")]["status"] == "FAIL"
+    header = res[C("Target header has no duplicate or blank column names")]
     assert header["status"] == "FAIL" and "EMAIL" in header["message"]
 
 
@@ -443,3 +443,24 @@ def test_read_options_can_be_changed_on_an_uploaded_file(client):
     assert [d["id"] for d in client.get(f"/api/runs/{rid}/datasets").json() if d["role"] == "TARGET"] == [new["id"]]
     assert client.post(f"/api/runs/{rid}/datasets/DS-NOPE/read-options", json={}).status_code == 404
     assert client.post(f"/api/runs/{rid}/datasets/{new['id']}/read-options", json={"header": "maybe"}).status_code == 400
+
+
+def test_composite_key_gets_its_edge_case_tests(client):
+    """A key of several columns: the edge-case tests name records by all of them, and find a defect on exactly those."""
+    rid = _standalone_run(client)
+    cfg, _ = _suggested(client, rid)
+    email = next(p for p in cfg["columns"] if p["target"] == "EMAIL")
+    cfg["keys"] = cfg["keys"] + [{"target": "EMAIL", "source": email["source"].split(".", 1)[1]}]
+    cfg["columns"] = [p for p in cfg["columns"] if p["target"] != "EMAIL"]
+    cfg["ignore_target"] = ["LOAD_TS"]
+    _save(client, rid, cfg)
+    tcs = client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]
+    edge = [t for t in tcs if t["validation"].get("scope")]
+    assert edge and all(t["validation"]["scope"]["restrict"]["actual"] == ["CUST_ID", "EMAIL"] for t in edge)
+    ex = _run(client, rid)
+    res = {r["test_case_id"]: r for r in ex["results"]}
+    by = {core(t["title"]): res[t["id"]] for t in edge if t["id"] in res}
+    r = by[C("CREDIT_LIMIT is carried over correctly for records with an empty (null) CREDIT_LIMIT")]
+    assert r["status"] == "FAIL" and "Checked on the 1 record(s)" in r["message"]  # the target fills the empty limit
+    assert by[C("SEGMENT is carried over correctly for records with an empty (null) SEGMENT")]["status"] == "PASS"
+    assert all(x["status"] != "ERROR" for x in ex["results"]), [x["message"] for x in ex["results"] if x["status"] == "ERROR"]

@@ -3,6 +3,7 @@ import { Play, RotateCcw, Square, Download, Loader2 } from 'lucide-react'
 import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, DataTable, Empty, Ids, Loading, Modal, ResultBar, fmtDate, useAction, useLoad } from '../../components/ui.jsx'
+import RootCause from '../../components/RootCause.jsx'
 
 function Analysis({ a }) {
   if (!a) return <div className="small muted">No AI analysis for this result.</div>
@@ -29,6 +30,7 @@ export function ResultModal({ r, exId, onClose }) {
       {r.evidence && <div className="mt"><div className="row between mb"><h4>Evidence {r.evidence.id}</h4>
         {r.evidence.has_file && <button className="btn sm" onClick={() => act('d', () => api.download(`/executions/${exId}/evidence/${r.evidence.id}`, `${r.test_case_id}_evidence.csv`))}><Download size={13} />Full evidence CSV</button>}</div>
         {r.evidence.sample?.length ? <DataTable rows={r.evidence.sample} /> : <div className="small muted">No record-level evidence.</div>}</div>}
+      {r.status === 'FAIL' && r.analysis?.root_cause && <div className="mt"><RootCause rc={r.analysis.root_cause} /></div>}
       {r.status === 'FAIL' && <div className="mt"><Analysis a={r.analysis} /></div>}
     </Modal>
   )
@@ -82,7 +84,7 @@ export default function ExecutionMonitor({ compact = false, onFinished }) {
         })}
       </div>
       <label className="row gap-s small"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} />Force a new execution even if an identical completed execution exists (otherwise it is reused to prevent duplicates)</label></>}
-      <div className="grid" style={{ gridTemplateColumns: 'minmax(260px, 340px) minmax(0, 1fr)' }}>
+      <div className="grid exec-grid">
         <Card title="Executions" flush>
           {!execs ? <Loading /> : !execs.length ? <Empty>No executions yet.</Empty> : (
             <table className="t"><tbody>{execs.map(e => (

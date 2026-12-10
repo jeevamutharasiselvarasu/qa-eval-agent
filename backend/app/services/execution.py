@@ -427,6 +427,14 @@ def _finish(db: Session, ex: Execution, run: QARun, forced: str | None) -> None:
     except Exception as e:  # noqa: BLE001 - AI problems never affect deterministic results
         db.rollback()
         record_error(db, run.id, "FAILURE_ANALYSIS", str(e), traceback.format_exc(), ex.id)
+    try:  # defects: drafted per distinct cause (never posted automatically); open ones verified against this run
+        from .defects import draft_for_execution
+
+        draft_for_execution(db, run, ex, ex.started_by)
+        db.commit()
+    except Exception as e:  # noqa: BLE001 - the results stand without the drafts
+        db.rollback()
+        record_error(db, run.id, "DEFECTS", str(e), traceback.format_exc(), ex.id)
     ex.summary = {k: v for k, v in ex.summary.items() if k != "phase"}
     if forced:
         ex.status = forced
@@ -441,6 +449,38 @@ def _finish(db: Session, ex: Execution, run: QARun, forced: str | None) -> None:
 
 
 # ------------------------------------------------------------------ AI failure analysis (after deterministic execution)
+def _investigator(db: Session, run: QARun, ex: Execution):
+    """The inputs of the root-cause investigation for one execution (None when they are not available)."""
+    from .root_cause import Investigator
+
+    try:
+        exp_id = (ex.expected_dataset_ids or {}).get("ACTUAL")
+        expected = db.get(Dataset, exp_id) if exp_id else None
+        target = db.scalars(select(Dataset).where(Dataset.run_id == run.id, Dataset.role == "TARGET")).first()
+        if not expected or not target:
+            return None
+        sql, cfg = None, None
+        if (run.mode or "JIRA") == "STANDALONE":
+            from . import standalone
+
+            cfg = standalone.normalize(db, run, run.comparison) if run.comparison else None
+            srcs = {a: Path(d.parquet_path) for a, d in standalone._files(db, run)[0].items()}
+        else:
+            from ..models import TransformationVersion
+
+            v = db.get(TransformationVersion, ex.transformation_version_id) if ex.transformation_version_id else None
+            if v and v.mode == "SQL":
+                sql = v.code
+            elif v and v.mode == "VISUAL" and v.visual_spec:
+                from .transform.visual import compile_visual
+
+                sql = compile_visual(v.visual_spec)
+            srcs = {a: Path(d.parquet_path) for a, d in actual_inputs(db, run.id).items()}
+        return Investigator(Path(expected.parquet_path), Path(target.parquet_path), srcs, sql, run.mode or "JIRA", cfg)
+    except Exception:  # noqa: BLE001 - the investigation is an extra; the deterministic results stand without it
+        return None
+
+
 def analyze_failures(db: Session, ex: Execution) -> int:
     s = get_settings()
     llm = get_llm()
@@ -449,6 +489,7 @@ def analyze_failures(db: Session, ex: Execution) -> int:
     for old in db.scalars(select(FailureAnalysis).where(FailureAnalysis.execution_id == ex.id)):
         db.delete(old)
     fails = list(db.scalars(select(TestResult).where(TestResult.execution_id == ex.id, TestResult.status == "FAIL")))
+    inv = _investigator(db, run, ex) if fails else None
     for r in fails:
         tc = db.scalars(select(TestCase).where(TestCase.run_id == run.id, TestCase.id == r.test_case_id)).first()
         ev = db.get(Evidence, r.evidence_id) if r.evidence_id else None
@@ -502,10 +543,29 @@ def analyze_failures(db: Session, ex: Execution) -> int:
                 "error": err,
             }
         )
+        if inv is not None:  # deterministic root cause: verified variations of the logic, and traced source rows
+            from .root_cause import investigate
+
+            try:
+                rc = investigate(inv, tc.validation or {}, run.mode or "JIRA")
+            except Exception as e:  # noqa: BLE001 - never lose the analysis because of the investigation
+                rc = {"explanations": [], "summary": f"The investigation could not run: {str(e)[:200]}", "traced_records": []}
+            if rc is not None:
+                if (run.settings or {}).get("mask_sensitive_in_reports", True):  # client data: mask sensitive columns
+                    from ..core.common import is_sensitive, mask_value
+
+                    col = str((tc.validation or {}).get("column") or "")
+                    for t in rc.get("traced_records") or []:
+                        t["source_rows"] = {k: mask_records(v) for k, v in (t.get("source_rows") or {}).items()}
+                        if col and is_sensitive(col):
+                            t["expected"], t["actual"] = mask_value(t["expected"]), mask_value(t["actual"])
+                data["root_cause"] = rc
         data["evidence_id"] = r.evidence_id
         data["deterministic_status"] = r.status  # AI cannot change this
         db.add(FailureAnalysis(execution_id=ex.id, test_result_id=r.id, test_case_id=tc.id, provider=llm.name, payload=data))
         n += 1
+    if inv is not None:
+        inv.close()
     set_state(db, run, "VALIDATION_COMPLETED", ex.started_by)
     set_state(db, run, "FAILURE_ANALYSIS_COMPLETED", ex.started_by)
     audit(db, ex.started_by, "FAILURE_ANALYSIS_COMPLETED", run.id, "EXECUTION", ex.id, analysed=n, provider=llm.name)

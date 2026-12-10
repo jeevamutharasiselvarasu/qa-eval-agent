@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Play, Loader2 } from 'lucide-react'
 import { api } from '../../api.js'
+import RetestCard from '../../components/RetestCard.jsx'
+import ScheduleCard from '../../components/ScheduleCard.jsx'
 import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, Empty, ResultBar, useAction, useLoad } from '../../components/ui.jsx'
 import ExecutionMonitor, { ResultModal } from './ExecutionMonitor.jsx'
@@ -75,7 +77,10 @@ export default function Results() {
         <label className="row gap-s small mt"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} />Run again even if nothing changed (otherwise the previous identical results are reused)</label>
       </Card>
 
+      <RetestCard runId={runId} refreshKey={tick} canRun={meta?.role !== 'viewer' && !running} hasFailures={!!(latest.ACTUAL?.summary?.FAIL || latest.ACTUAL?.summary?.ERROR)}
+        onStarted={() => { reloadExecs(); reloadPack() }} />
       <Coverage runId={runId} canEdit={meta?.role !== 'viewer'} refreshKey={tick} />
+      <ScheduleCard runId={runId} canEdit={meta?.role !== 'viewer'} />
 
       <Card title="Results of the selected test cases" sub={groupBy === 'VV' ? 'Verification (is the target file built right?) and validation (is the data right?). Click a status to see the evidence and, for failures, the AI analysis.'
         : sa ? 'Grouped by category. Click a status to see the evidence and, for failures, the AI analysis; click a test to see its acceptance criteria.'

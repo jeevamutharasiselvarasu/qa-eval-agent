@@ -60,6 +60,12 @@ def lit(v: Any) -> str:
     return "'" + str(v).replace("'", "''") + "'"
 
 
+def key_expr(cols: list[str], alias: str | None = None) -> str:
+    """One text value for a (composite) key, so a scope can name records by several key columns; a null part is kept."""
+    pre = f"{alias}." if alias else ""
+    return "CONCAT(" + ", '\x1f', ".join(f"COALESCE(CAST({pre}{q(c)} AS VARCHAR), '\x00')" for c in cols) + ")"
+
+
 class ValidationContext:
     def __init__(
         self, expected: Path | None, actual: Path | None, sources: dict[str, Path], max_rows: int = 200, files: dict | None = None
@@ -89,12 +95,14 @@ class ValidationContext:
         self.con.execute(f"CREATE TEMP TABLE __scope AS SELECT DISTINCT * FROM ({scope['sql']}) AS s(k) WHERE k IS NOT NULL")
         n = self.one("SELECT COUNT(*) FROM __scope")[0]
         for view, key in (scope.get("restrict") or {}).items():
-            c = self.col(view, key)
-            if not c:
-                raise CheckError(f"Scope key {key} not found in {view}")
+            keys = key if isinstance(key, list) else [key]  # a list: a composite key (the scope returns key_expr values)
+            cs = [self.col(view, k) for k in keys]
+            if not all(cs):
+                raise CheckError(f"Scope key {', '.join(keys)} not found in {view}")
+            ref = f"CAST({q(cs[0])} AS VARCHAR)" if len(cs) == 1 else key_expr(cs)
             self.con.execute(
                 f"CREATE OR REPLACE VIEW {q(view)} AS SELECT * FROM read_parquet({lit(str(self.paths[view]))}) "
-                f"WHERE CAST({q(c)} AS VARCHAR) IN (SELECT CAST(k AS VARCHAR) FROM __scope)"
+                f"WHERE {ref} IN (SELECT CAST(k AS VARCHAR) FROM __scope)"
             )
         self._cols.clear()
         return n
@@ -724,6 +732,15 @@ def run_check(ctx: ValidationContext, spec: dict) -> CheckOutcome:
                     {"scope_records": 0},
                 )
             out = fn(ctx, spec)
+            if out.status == "PASS" and (out.metrics or {}).get("compared") == 0:  # nothing was compared: not a pass
+                return CheckOutcome(
+                    "SKIPPED",
+                    "",
+                    "",
+                    f"Not applicable: the {n} record(s) with {scope.get('desc', 'this edge case')} do not reach the target "
+                    "(none could be matched), so there is nothing to compare",
+                    {"scope_records": n, "compared": 0},
+                )
             out.message = f"Checked on the {n} record(s) with {scope.get('desc', 'the edge case')}: {out.message}"
             out.metrics = {**(out.metrics or {}), "scope_records": n}
             return out
@@ -744,6 +761,9 @@ def check_file(ctx: ValidationContext, spec: dict) -> CheckOutcome:
     if info is None:
         raise CheckError(f"No file information was recorded for the {_file_label(t)}; upload it again")
     label, aspect, fmt = _file_label(t), spec["aspect"], info.get("format", "?")
+    if fmt == "sql":  # read from a database table / query
+        q = info.get("sql") or {}
+        label = label.replace("file", "table") + (f" ({q.get('table') or 'query'} on {q.get('connection')})" if q else "")
     if aspect == "readable":
         ok = bool(info.get("readable")) and info.get("columns", 0) > 0
         return CheckOutcome(
@@ -1173,21 +1193,27 @@ def check_null_count(ctx: ValidationContext, spec: dict) -> CheckOutcome:
     if not ec:
         raise CheckError(f"Column {col} is not in the expected data")
 
+    blank = spec.get("include_blank", True)  # a run setting: does blank text count as null in this column?
+
+    def cond(c):
+        return f"{q(c)} IS NULL" + (f" OR TRIM(CAST({q(c)} AS VARCHAR)) = ''" if blank else "")
+
     def nulls(t, c):
-        return ctx.one(f"SELECT COUNT(*) FROM {t} WHERE {q(c)} IS NULL OR TRIM(CAST({q(c)} AS VARCHAR)) = ''")[0]
+        return ctx.one(f"SELECT COUNT(*) FROM {t} WHERE {cond(c)}")[0]
 
     ne, na = nulls("expected", ec), nulls("actual", ac)
-    pred = f"{q(ac)} IS NULL OR TRIM(CAST({q(ac)} AS VARCHAR)) = ''"
+    pred = cond(ac)
     names, rows = ctx.rows(f"SELECT * FROM actual WHERE {pred} LIMIT {ctx.max_rows}") if na and na != ne else ([], [])
+    w = "null or blank" if blank else "null"
     if ne == 0:
-        msg_ok, msg_bad = f"{ac} has no null or blank values", f"{ac} has {na} null or blank value(s); none are expected"
+        msg_ok, msg_bad = f"{ac} has no {w} values", f"{ac} has {na} {w} value(s); none are expected"
     else:
-        msg_ok = f"{ac} has {na} null or blank value(s), the same as expected"
-        msg_bad = f"{ac} has {na} null or blank value(s); {ne} expected (difference {na - ne:+d})"
+        msg_ok = f"{ac} has {na} {w} value(s), the same as expected"
+        msg_bad = f"{ac} has {na} {w} value(s); {ne} expected (difference {na - ne:+d})"
     return CheckOutcome(
         "PASS" if na == ne else "FAIL",
-        f"{ne} null / blank",
-        f"{na} null / blank",
+        f"{ne} {w}",
+        f"{na} {w}",
         msg_ok if na == ne else msg_bad,
         {"expected_nulls": ne, "actual_nulls": na, "difference": na - ne},
         names,

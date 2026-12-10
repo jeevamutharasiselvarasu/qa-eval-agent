@@ -35,7 +35,17 @@ packages for every library yet, so stick to 3.11–3.13.
 
 The examples use **port 18080** for the backend. If a port is already in use, see [Change ports](#change-ports).
 
-### Option A — VS Code (easiest)
+### Quickest — one click
+
+* **Windows:** double-click **`start.bat`** in the `s2t-qa-agent` folder.
+* **macOS / Linux:** run `./start.sh` in the `s2t-qa-agent` folder.
+
+The first time it creates `backend\.venv`, installs the Python and Node packages and builds the UI, which takes a few
+minutes. After that it only reinstalls what changed. It then starts the app and opens **http://localhost:18080**.
+Keep the window open while you use the app, and press `Ctrl+C` to stop. Set `PORT` first to use another port
+(`set PORT=18090` on Windows). Always start it from the folder you want to run: each copy keeps its own runs.
+
+### Option A — VS Code (for development)
 
 1. Open VS Code and use **File → Open Folder…** to open the `s2t-qa-agent` folder.
    Install the recommended **Python** extension if VS Code asks.
@@ -246,6 +256,50 @@ precision, NOT NULL, primary key uniqueness, allowed values and the written date
 schema and type checks inferred from the expected target, so a wrong SQL no longer decides the structure. The test pack
 is rebuilt when the contract is uploaded, replaced or removed. Examples: `sample_data/contracts/`.
 
+**How test cases are written.** Each test case is one sentence: verification tests start with **"Verify that…"**
+(the target is built right) and validation tests with **"Validate that…"** (the data is right), for example
+*"Validate that NET_AMOUNT is calculated correctly when AMOUNT is null in the source."* Open a test case for its
+scenario (the records it looks at), preconditions, numbered steps, expected result and measurable acceptance criterion.
+
+**Root cause of failures (verified, not AI).** For every failed test the agent runs variations of the reference
+logic on the uploaded sources and compares them with the target: a function left out (TRIM, UPPER, ROUND, COALESCE,
+CAST), another rounding, one side of a calculation left out or added instead of subtracted, COUNT(*) for COUNT(col),
+a filter not applied or applied after the LEFT JOIN, LEFT ↔ INNER join, and (standalone) the source column trimmed,
+re-cased, rounded, filled or taken from another column. A variation that reproduces the wrong values or records and
+agrees with the correct ones is reported as the likely cause with its numbers ("TRIM is not applied: reproduces 3 of 3
+wrong values and agrees with 5 of 5 others"). When only the bad records fit a variation, the defect is called
+record-specific (for example a manual edit). The differing records are traced to their source rows (sensitive
+columns masked). Open a failed result to see it; the report's *Confirmed root cause* uses it.
+
+**Defects.** After every run the **Defects** tab holds one draft per distinct cause, listing all the tests that fail
+for it, the verified cause, the traced records and steps to reproduce. Edit, discard or export them (CSV). **Post to
+Jira** (approvers) shows exactly what will be created in which project and posts only after you confirm; the issue
+is linked to the run's ticket. With the sample tickets (no Jira connected) posting is refused and you can export instead.
+Later runs verify each defect: **fixed** when all its tests pass, **reopened** when they fail again.
+
+**Re-test after a fix.** Upload the developer's new target and click **Re-test failed and related tests** on the
+Results step: the failed tests run again with the tests on the same columns, acceptance criteria and defects (the
+pack is rebuilt first when the files changed; test IDs stay the same). The result is compared with the previous run:
+fixed, still failing, new failures, still passing.
+
+**Scheduled regression.** On the Results step, schedule the selected tests to run every few hours, daily or weekly
+(the server's local time). Files read from Azure Blob / ADLS are read again each time; uploaded files are tested as
+they are. Each scheduled run creates a report, is compared with the previous run and drafts defects; it never posts
+anything. The scheduler runs inside the app, so the app must be running (`QA_SCHEDULER=off` switches it off).
+
+**Synthetic data, start to finish.** On the **Not covered data** tab, **Start a new run on the synthetic sources**
+creates a run with the same requirements, SQL, configuration and data contract, holding the synthetic source files.
+Run your pipeline on those files and upload its output there as the target: the setup is completed and the test
+pack built. Never upload the synthetic target from the download as the target under test: it is what the reference
+logic produces.
+
+**Blank values.** By default the null checks count blank text ('' or only spaces) as null. On the **Data files** tab
+you can switch that off or name the columns where a blank is a valid value; the tests are rebuilt.
+
+**Composite keys and stable IDs.** Edge-case tests work with keys of several columns too (each column of the key must
+come straight from the base source). Test IDs stay the same when the pack is rebuilt (new SQL, new files, a
+contract), so selections, defects and run-to-run comparisons keep pointing at the same checks.
+
 **Trusting the verdict.** The result states what limits it, next to the pass/fail figures on the Results step and at
 the top of the report: **Provisional** when the reference SQL is not approved (every test compares the target with
 what that SQL builds), and how many test cases were **not run** because the data does not cover them. A provisional
@@ -309,6 +363,31 @@ storage accounts can be read, set `QA_BLOB_ALLOWED_ACCOUNTS=account1,account2` i
 
 ---
 
+## 4c. Read sources and targets from database tables
+
+Sources and the target can be read straight from SQL tables or views, as well as from files and Azure storage.
+Supported: **SQL Server / Azure SQL / Azure Synapse**, **Snowflake**, **PostgreSQL** and **MySQL / MariaDB**.
+
+1. An admin adds a connection on **Settings → Database connections**: the database type, server (Snowflake: the
+   account identifier, plus warehouse and role), database, optional default schema, and how to sign in. **Test**
+   checks it. Use an account that can only read. The password is stored encrypted on this server and is never
+   shown again; leave it empty when editing to keep it.
+   * SQL Server sign-in: user name and password, or Microsoft Entra ID (password, browser sign-in, this Windows
+     account) and Windows sign-in. The Entra / Windows options need Microsoft's free **ODBC Driver 18 for SQL
+     Server** on the machine that runs the app.
+   * Snowflake sign-in: user name and password, or single sign-on in a browser window.
+2. On **New QA run** (or **Data files → Add source / Replace target**) choose **Database table**, pick the
+   connection, then type `schema.table` (or **Browse tables**) or write a read-only `SELECT`. **Preview** shows the
+   first 20 rows. A table name in quotes or brackets keeps its exact case (`sales."Customer_Master"`).
+3. The rows are read once into a snapshot with the database's own column types (a code like `00123` stays text).
+   A result larger than the row limit (2,000,000 by default) is refused rather than cut off: filter it with a query.
+   **Reload** on the Data files list reads the table again, and scheduled regression runs do so automatically.
+
+Only one SELECT statement is accepted: anything that writes (INSERT, UPDATE, DELETE, CREATE, SELECT INTO ...) is
+refused, PostgreSQL sessions are opened read-only and SQL Server connections ask for read-only intent.
+
+---
+
 ## 5. Configuration (optional)
 
 Settings come from a **`.env` file in the project root** (the `s2t-qa-agent` folder), which the backend reads at start-up.
@@ -360,7 +439,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 407 passed
+.\.venv\Scripts\python -m pytest -q                      :: everything: 431 passed (432 with a PostgreSQL test server)
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -372,7 +451,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 71 passed
+npm test              :: 86 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

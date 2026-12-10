@@ -265,7 +265,7 @@ def semantics(v: dict) -> tuple[set, set]:
     if t == "NOT_NULL" and not v.get("include_blank"):
         k = {("NOT_NULL", table, c.upper()) for c in v.get("columns") or []}
         return k, k
-    if t == "VALUE_PROPERTY" and v.get("property") == "NOT_NULL":
+    if t == "VALUE_PROPERTY" and v.get("property") in ("NOT_NULL", "NOT_BLANK"):
         k = {("NOT_NULL", table, str(v.get("column")).upper())}
         return k, k
     if t == "NULL_COUNT":  # a column that must never be null is already checked more strictly
@@ -277,7 +277,15 @@ def semantics(v: dict) -> tuple[set, set]:
     return set(), set()
 
 
-def test_specs(contract: dict) -> list[dict]:
+def blank_is_null(settings: dict | None, column: str) -> bool:
+    """Do the null checks count a blank text value as null in this column? (run settings; default yes)"""
+    s = settings or {}
+    if not s.get("blank_is_null", True):
+        return False
+    return column.upper() not in {c.upper() for c in s.get("blank_allowed_columns") or []}
+
+
+def test_specs(contract: dict, settings: dict | None = None) -> list[dict]:
     """The verification tests a contract defines: {category, test_type, title, validation, expected, priority, severity}."""
     cols = contract["columns"]
     names = [c["name"] for c in cols]
@@ -357,12 +365,13 @@ def test_specs(contract: dict) -> list[dict]:
                 "0 values in another format",
             )
         if not c.get("nullable", True) and not c.get("primary_key"):  # a key's NOT NULL is tested with the key
+            blank = blank_is_null(settings, n) and c["type"] == "TEXT"
             add(
                 "Null check",
                 "NEGATIVE",
-                f"{n} is never null (NOT NULL in the data contract)",
-                {"type": "VALUE_PROPERTY", "column": n, "property": "NOT_NULL"},
-                "0 null values",
+                f"{n} is never null{' or blank' if blank else ''} (NOT NULL in the data contract)",
+                {"type": "VALUE_PROPERTY", "column": n, "property": "NOT_BLANK" if blank else "NOT_NULL"},
+                f"0 null{' or blank' if blank else ''} values",
                 "P1",
             )
         if c.get("allowed_values"):

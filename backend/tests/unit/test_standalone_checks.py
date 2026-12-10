@@ -218,5 +218,5 @@ def test_every_check_gets_a_measurable_acceptance_criterion(spec, text):
 def test_steps_name_the_mode():
     v = {"type": "COLUMN_MATCH", "column": "A", "keys": ["K"], "scope": {"desc": "a null X", "sql": "", "restrict": {}}}
     assert "column rules (SQL, Python or visual)" in testcase_text.steps(v, "STANDALONE")[0]
-    assert "approved SQL" in testcase_text.steps(v, "JIRA")[0]
+    assert "reference SQL" in testcase_text.steps(v, "JIRA")[0]
     assert any("a null X" in s for s in testcase_text.steps(v, "JIRA"))

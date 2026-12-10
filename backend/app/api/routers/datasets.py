@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ...config import get_settings
-from ...core.common import audit, mask_records, sha256_file
+from ...core.common import audit, mask_records
 from ...models import (
     ColumnMapping,
     Dataset,
@@ -120,24 +120,21 @@ def reload_from_blob(run_id: str, ds_id: str, db: DB, p: Analyst):
         raise HTTPException(404, "Dataset not found")
     if not d.source_uri:
         raise HTTPException(400, "This dataset was uploaded as a file; upload the new file instead")
-    opts = dict((d.parse_info or {}).get("options") or ({"sheet_name": d.sheet_name} if d.sheet_name else {}))
-    tmp, name, ref, listing = _blob_call(blob.fetch, d.source_uri, get_settings().storage_dir, opts)
-    if sha256_file(tmp) == d.fingerprint:
-        tmp.unlink(missing_ok=True)
-        return {"unchanged": True, "dataset": row(d)}
-    role, alias, label, feeds = d.role, d.alias, d.label, d.feeds_target
+    from ...services.scheduler import reload_from_storage
+
+    uri = d.source_uri
     try:
-        if role == "SOURCE":  # same alias, so the SQL and the rules keep working
-            db.delete(d)
-            db.flush()
-        new = run_svc.upload_dataset(db, run, tmp, name, role, p.user, label, alias if role == "SOURCE" else "", opts, ref.uri)
+        from ...services.dbconn import DbError
+
+        try:
+            same, new = _blob_call(reload_from_storage, db, run, d, p.user)
+        except DbError as e:
+            raise HTTPException(e.status, f"{e} The previous version is kept.") from e
     except run_svc.WorkflowError as e:
         db.rollback()  # keep the dataset that was there
-        tmp.unlink(missing_ok=True)
-        raise HTTPException(e.status, f"The data at {ref.uri} could not be read, so the previous version is kept. {e}") from e
-    audit(db, p.user, "DATASET_RELOADED", run_id, "DATASET", new.id, previous=ds_id, uri=ref.uri, files=len(listing["files"]))
-    new.feeds_target = feeds
-    db.flush()
+        raise HTTPException(e.status, f"The data at {uri} could not be read, so the previous version is kept. {e}") from e
+    if same:
+        return {"unchanged": True, "dataset": row(d)}
     if db.scalars(select(ColumnMapping).where(ColumnMapping.run_id == run_id)).first():
         after_change(db, run, p.user)
     return {"unchanged": False, "dataset": row(new)}
@@ -300,7 +297,12 @@ def profile(run_id: str, db: DB, p: Analyst):
     except run_svc.WorkflowError as e:
         db.commit()
         raise HTTPException(e.status, str(e)) from e
-    if db.scalars(select(ColumnMapping).where(ColumnMapping.run_id == run_id)).first():
+    if (run.settings or {}).get("synthetic_pending"):  # a run on synthetic sources: its target is now here
+        from ...services import synthetic
+
+        notes = synthetic.finish_new_run(db, run, p.user)
+        audit(db, p.user, "SYNTHETIC_RUN_COMPLETED", run.id, "QA_RUN", run.id, notes=notes)
+    elif db.scalars(select(ColumnMapping).where(ColumnMapping.run_id == run_id)).first():
         after_change(db, run, p.user)
     return [row(x) for x in profs]
 

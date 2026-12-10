@@ -598,6 +598,8 @@ def _write_csv(cols: list[str], rows: list[dict], delim: str = ",") -> bytes:
 
 
 def _csv_name(d: Dataset) -> str:
+    if d.file_format == "sql":  # read from a database: named after the source
+        return f"{d.alias}.csv"
     stem = Path(d.filename or d.alias).stem or d.alias
     return f"{stem}.csv"
 
@@ -728,4 +730,99 @@ def generate(db: Session, run: QARun) -> dict:
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in files.items():
             z.writestr(name, data)
-    return {"zip": buf.getvalue(), "summary": summary}
+    return {"zip": buf.getvalue(), "summary": summary, "files": files}
+
+
+# ------------------------------------------------------------------ a new run on the synthetic sources
+def new_run(db: Session, run: QARun, actor: str) -> QARun:
+    """A new run with the same setup on the synthetic SOURCE files, waiting for its target.
+
+    The synthetic target in the download is what the reference SQL (or, standalone, the configuration) produces: it
+    is not the thing under test. The developer runs their own pipeline on the synthetic sources and uploads that
+    output as the new run's target. Jira runs copy the requirements and decisions, the SQL and the data contract;
+    standalone runs copy the configuration (applied as soon as the target is uploaded)."""
+    from ..config import get_settings
+    from ..core.common import audit
+    from ..models import Requirement, RequirementGap
+    from . import runs as run_svc
+
+    out = generate(db, run)
+    files = out["files"]
+    name = f"{run.name} · synthetic data"[:200]
+    sa = (run.mode or "JIRA") == "STANDALONE"
+    new = run_svc.create_run(db, None if sa else run.jira_key, actor, run.project, name, run.settings, run.mode or "JIRA")
+    extra = {"synthetic_of": run.id, "synthetic_pending": True}
+    if sa:
+        extra["config_template"] = run.comparison
+    new.settings = {**(new.settings or {}), **extra}
+    new.target_contract = run.target_contract
+    olds = [d for d in db.scalars(select(Dataset).where(Dataset.run_id == run.id, Dataset.role == "SOURCE"))]
+    for d in olds:
+        data = files.get(f"sources/{_csv_name(d)}")
+        if data is None:
+            continue
+        tmp = Path(tempfile.mkstemp(dir=get_settings().storage_dir, suffix=".csv")[1])
+        tmp.write_bytes(data)
+        delim = (d.parse_info or {}).get("delimiter") or ","
+        run_svc.upload_dataset(db, new, tmp, _csv_name(d), "SOURCE", actor, d.label, d.alias, {"delimiter": delim})
+    if not sa:
+        run_svc.retrieve_jira(db, new, actor)
+        for model in (Requirement, RequirementGap):  # the same requirements and decisions, not a new interpretation
+            for x in db.scalars(select(model).where(model.run_id == new.id)):
+                db.delete(x)
+            db.flush()
+            for x in db.scalars(select(model).where(model.run_id == run.id)):
+                cols = {c.name: getattr(x, c.name) for c in model.__table__.columns if c.name != "run_id"}
+                db.add(model(**cols, run_id=new.id))
+        db.flush()
+    audit(db, actor, "SYNTHETIC_RUN_CREATED", new.id, "QA_RUN", new.id, from_run=run.id, sources=len(olds))
+    return new
+
+
+def finish_new_run(db: Session, run: QARun, actor: str) -> list[str]:
+    """Called once the target of a synthetic-data run is uploaded: complete the copied setup. Returns notes."""
+    s = run.settings or {}
+    if not s.get("synthetic_pending"):
+        return []
+    from . import runs as run_svc
+
+    notes: list[str] = []
+    origin = db.get(QARun, s.get("synthetic_of"))
+    run.settings = {**s, "synthetic_pending": False}
+    if (run.mode or "JIRA") == "STANDALONE":
+        from . import standalone
+
+        if s.get("config_template"):
+            try:
+                standalone.save(db, run, s["config_template"], actor)
+                notes.append("The configuration of the original run was applied")
+            except standalone.ConfigError as e:
+                notes.append(f"The original configuration does not fit the new target: {e}")
+        return notes
+    from ..models import ColumnMapping
+    from . import studio, target_spec, testpack
+
+    run_svc.generate_mappings(db, run, actor)
+    if origin:  # the mapping decisions of the original run
+        old = {
+            (m.target_column, m.mapping_type, tuple(m.source_columns)): m.status
+            for m in db.scalars(select(ColumnMapping).where(ColumnMapping.run_id == origin.id))
+        }
+        for m in db.scalars(select(ColumnMapping).where(ColumnMapping.run_id == run.id)):
+            st = old.get((m.target_column, m.mapping_type, tuple(m.source_columns)))
+            if st:
+                m.status = st
+        db.flush()
+    target_spec.refresh(db, run, actor)
+    target_spec.sync_sql(db, run, actor)
+    ov = current_version(db, origin.id) if origin else None
+    nv = current_version(db, run.id)
+    if ov and (not nv or nv.code != ov.code):  # the same reference SQL as the original run
+        studio.save_version(db, run.id, ov.mode, ov.code, ov.visual_spec, "USER_WRITTEN", actor, f"Copied from {origin.id}")
+        notes.append(f"SQL v{ov.version} of {origin.id} was copied")
+    try:
+        testpack.build(db, run, actor)
+        notes.append("The test pack was built")
+    except Exception as e:  # noqa: BLE001 - shown to the user; the Test cases step offers a rebuild
+        notes.append(f"The test pack could not be built yet: {e}")
+    return notes

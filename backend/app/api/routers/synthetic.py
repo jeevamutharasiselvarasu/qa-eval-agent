@@ -14,6 +14,21 @@ from ..deps import DB, Analyst, Viewer, get_run
 router = APIRouter()
 
 
+@router.post("/runs/{run_id}/synthetic-data/new-run")
+def synthetic_new_run(run_id: str, db: DB, p: Analyst):
+    """A new run with the same setup on the synthetic source files; upload your pipeline's output as its target."""
+    run = get_run(db, run_id, p)
+    try:
+        new = synthetic.new_run(db, run, p.user)
+    except synthetic.SyntheticError as e:
+        raise HTTPException(409, str(e)) from e
+    except Exception as e:  # noqa: BLE001 - e.g. Jira not reachable for the copied ticket
+        msg = getattr(e, "args", [str(e)])[0]
+        raise HTTPException(getattr(e, "status", 409), f"The new run could not be created: {msg}") from e
+    db.commit()
+    return {"run_id": new.id, "name": new.name, "mode": new.mode}
+
+
 @router.get("/runs/{run_id}/data-coverage")
 def data_coverage(run_id: str, db: DB, p: Viewer):
     """Validation test cases covered / not covered by the uploaded data, and the overall coverage (no run needed)."""

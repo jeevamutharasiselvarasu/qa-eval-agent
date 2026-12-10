@@ -2,8 +2,38 @@
 
 from fastapi import APIRouter
 
-from .routers import contract, datasets, executions, overview, reports, requirements, runs, standalone, synthetic, testing, transformations
+from .routers import (
+    contract,
+    databases,
+    datasets,
+    defects,
+    executions,
+    overview,
+    reports,
+    requirements,
+    runs,
+    schedules,
+    standalone,
+    synthetic,
+    testing,
+    transformations,
+)
 
 router = APIRouter(prefix="/api")
-for _module in (overview, runs, requirements, standalone, datasets, transformations, testing, executions, reports, synthetic, contract):
+for _module in (
+    overview,
+    runs,
+    requirements,
+    standalone,
+    datasets,
+    transformations,
+    testing,
+    executions,
+    reports,
+    synthetic,
+    contract,
+    defects,
+    schedules,
+    databases,
+):
     router.include_router(_module.router)

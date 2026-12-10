@@ -127,6 +127,16 @@ def update_settings(run_id: str, body: SettingsBody, db: DB, p: Analyst):
     bad = set(body.settings) - allowed
     if bad:
         raise HTTPException(400, f"Unknown settings: {', '.join(sorted(bad))}")
+    if "blank_is_null" in body.settings and not isinstance(body.settings["blank_is_null"], bool):
+        raise HTTPException(400, "blank_is_null must be true or false")
+    if "blank_allowed_columns" in body.settings and not (
+        isinstance(body.settings["blank_allowed_columns"], list) and all(isinstance(c, str) for c in body.settings["blank_allowed_columns"])
+    ):
+        raise HTTPException(400, "blank_allowed_columns must be a list of column names")
     run.settings = {**(run.settings or {}), **body.settings}
     audit(db, p.user, "SETTINGS_UPDATED", run.id, "QA_RUN", run.id, settings=body.settings)
+    if {"blank_is_null", "blank_allowed_columns"} & set(body.settings):  # the null checks are generated from them
+        from .contract import _rebuild
+
+        _rebuild(db, run, p.user)
     return run.settings

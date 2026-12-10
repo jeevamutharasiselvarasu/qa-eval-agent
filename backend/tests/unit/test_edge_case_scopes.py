@@ -53,7 +53,19 @@ def keys(con, sql):
 
 def test_scopes_need_one_shared_business_key():
     assert scopes().ok
-    assert not scopes(keys=("A", "B")).ok
+    assert not scopes(keys=("A", "B")).ok and not scopes(keys=("A", "B")).ok_rows
+
+
+def test_composite_key_scopes_name_records_by_every_key_column(con):
+    """Target key CUSTOMER_ID + NAME, both copied from the base source: record-level edge cases still work."""
+    s = scopes(keys=("CUSTOMER_ID", "NAME"))
+    maps = {"CUSTOMER_ID": ["customers.CUSTOMER_ID"], "NAME": ["customers.NAME"]}
+    s = _Scopes(SimpleNamespace(model=s.m, keys=["CUSTOMER_ID", "NAME"], mapping_for=lambda t: SimpleNamespace(source_columns=maps[t])))
+    assert not s.ok and s.ok_rows and s.restrict() == {"actual": ["CUSTOMER_ID", "NAME"], "expected": ["CUSTOMER_ID", "NAME"]}
+    assert keys(con, s.no_match()) == ["\x00\x1fGhost"]  # the record with a null id has no transaction
+    assert keys(con, s.multi_match()) == ["C1\x1fAnita"]
+    assert keys(con, s.keys_where("transactions", 'x."DISCOUNT" IS NULL')) == ["C2\x1f Ravi "]
+    assert keys(con, s.keys_where("customers", 'x."CUSTOMER_ID" IS NULL')) == ["\x00\x1fGhost"]
 
 
 def test_no_match_finds_base_records_without_any_joined_row(con):

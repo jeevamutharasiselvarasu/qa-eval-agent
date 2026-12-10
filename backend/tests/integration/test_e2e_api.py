@@ -2,7 +2,7 @@
 
 import json
 
-from conftest import prepare_run, wait_exec
+from conftest import core, prepare_run, wait_exec
 
 
 def _approve(client, rid, *kinds):
@@ -17,7 +17,7 @@ def test_full_actual_track_finds_planted_defects(client):
     ex = client.post(f"/api/runs/{rid}/execute/actual", json={}).json()
     d = wait_exec(client, ex["id"])
     assert d["status"] == "COMPLETED"
-    by_title = {r["title"].split(" in the uploaded target")[0]: r for r in d["results"] if " in the uploaded target " in r["title"]}
+    by_title = {core(r["title"]).split(" in the target equals")[0]: r for r in d["results"] if " in the target equals " in r["title"]}
     assert by_title["NET_AMOUNT"]["status"] == "FAIL"
     diff = by_title["NET_AMOUNT"]["evidence"]["sample"][0]
     assert diff["CUSTOMER_ID"] == "C102" and diff["expected"] == 1800 and diff["actual"] == 1700 and diff["difference"] == -100
@@ -78,7 +78,7 @@ def test_edge_cases_run_on_the_uploaded_records_that_hit_them(client):
     assert dup_id not in res
     nc = {i["test_case"] for i in client.get(f"/api/runs/{rid}/data-coverage").json()["not_covered"]}
     assert dup_id in nc and not (nc & set(res)) and not any(r["status"] == "SKIPPED" for r in res.values())
-    unusual = by("CUSTOMER_NAME handles unusual text")
+    unusual = by("CUSTOMER_NAME is correct for unusual text")
     assert unusual["status"] == "FAIL"  # the untrimmed C105 name is exactly such a record
     scoped = [t for t in tcs.values() if t["validation"].get("scope")]
     assert scoped and all("src_" in t["validation"]["scope"]["sql"] for t in scoped)

@@ -83,11 +83,43 @@ def adf_to_text(node: Any) -> str:
     return inner
 
 
+def text_to_adf(text: str) -> dict:
+    """Plain text (lines; '- ' bullets) as an Atlassian document."""
+    content, items = [], []
+
+    def flush():
+        if items:
+            content.append(
+                {
+                    "type": "bulletList",
+                    "content": [
+                        {"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": i}]}]} for i in items
+                    ],
+                }
+            )
+            items.clear()
+
+    for line in (text or "").splitlines():
+        if line.startswith("- "):
+            items.append(line[2:] or " ")
+            continue
+        flush()
+        if line.strip():
+            content.append({"type": "paragraph", "content": [{"type": "text", "text": line}]})
+    flush()
+    return {"type": "doc", "version": 1, "content": content or [{"type": "paragraph", "content": []}]}
+
+
 class MockJiraConnector:
     """Fixture-backed connector. Every document it returns is labelled source=MOCK."""
 
     def __init__(self, fixture_dir: Path = FIXTURE_DIR):
         self.fixture_dir = fixture_dir
+
+    def create_issue(self, *a, **k) -> dict:
+        raise JiraError(
+            "NOT_CONNECTED", "Jira is not connected (sample tickets): connect it on the Settings page, or copy / export the defect"
+        )
 
     def fetch(self, key: str) -> JiraDocument:
         key = validate_key(key)
@@ -178,6 +210,52 @@ class JiraCloudConnector:
             raise JiraError("FORBIDDEN", "No permission to view this issue")
         if r.status_code == 404:
             raise JiraError("NOT_FOUND", "Issue not found or not visible to this account")
+        if r.status_code == 429:
+            raise JiraError("RATE_LIMITED", f"Jira rate limit hit; retry after {r.headers.get('Retry-After', '?')}s")
+        if r.status_code >= 400:
+            raise JiraError("UPSTREAM", f"Jira returned HTTP {r.status_code}")
+        return r
+
+    def create_issue(self, project: str, summary: str, description: str, issue_type: str = "Bug", relates_to: str | None = None) -> dict:
+        """Create an issue (a defect) and, when given, link it to the ticket it was found on. Returns {key, url}."""
+        body = {
+            "fields": {
+                "project": {"key": project},
+                "summary": summary[:250],
+                "issuetype": {"name": issue_type},
+                "description": text_to_adf(description),
+                "labels": ["s2t-qa-agent"],
+            }
+        }
+        data = self._post("/rest/api/3/issue", body).json()
+        key = data.get("key", "")
+        if relates_to and key:
+            try:
+                self._post(
+                    "/rest/api/3/issueLink", {"type": {"name": "Relates"}, "inwardIssue": {"key": key}, "outwardIssue": {"key": relates_to}}
+                )
+            except JiraError:
+                pass  # the issue exists; a missing link is not worth failing for
+        return {"key": key, "url": f"{self.base}/browse/{key}"}
+
+    def _post(self, path: str, body: dict) -> httpx.Response:
+        try:
+            r = self.client.post(self.base + path, json=body, headers={"Content-Type": "application/json"})
+        except httpx.TimeoutException as e:
+            raise JiraError("TIMEOUT", f"Jira request timed out: {e}") from e
+        except httpx.HTTPError as e:
+            raise JiraError("UPSTREAM", f"Jira request failed: {e}") from e
+        if r.status_code == 401:
+            raise JiraError("UNAUTHORIZED", "Jira rejected the credentials")
+        if r.status_code == 403:
+            raise JiraError("FORBIDDEN", "No permission to create issues in this project")
+        if r.status_code == 400:
+            try:
+                errs = r.json()
+                msg = "; ".join([*(errs.get("errorMessages") or []), *[f"{k}: {v}" for k, v in (errs.get("errors") or {}).items()]])
+            except ValueError:
+                msg = r.text[:300]
+            raise JiraError("REJECTED", f"Jira refused the issue: {msg or 'HTTP 400'}")
         if r.status_code == 429:
             raise JiraError("RATE_LIMITED", f"Jira rate limit hit; retry after {r.headers.get('Retry-After', '?')}s")
         if r.status_code >= 400:
