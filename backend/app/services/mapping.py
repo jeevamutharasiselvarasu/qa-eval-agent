@@ -166,7 +166,8 @@ def propose(db: Session, run_id: str, actor: str) -> list[ColumnMapping]:
             a = att[0]
             req_ids.append(a.id)
             evidence.append(f"{a.source_ref}: {a.description}")
-            raw = a.spec.get("expression") or f"{a.spec['source_dataset']}.{a.spec['source_columns'][0]}"
+            ds = a.spec.get("source_dataset") or ""
+            raw = a.spec.get("expression") or (f"{ds}.{a.spec['source_columns'][0]}" if ds else a.spec["source_columns"][0])
             expr, srcs, notes = qualify_expression(raw, ctx, a.spec.get("source_dataset"))
             prov = "ATTACHMENT_DERIVED"
         elif grp := [

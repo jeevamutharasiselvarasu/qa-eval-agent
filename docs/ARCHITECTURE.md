@@ -192,6 +192,20 @@ server with the sample in database `qa_sample`, schema `sales`.
   `POST …/code/{cid}/analyze|run`, `GET …/code/{cid}/file`, `GET …/rounds/{rid}`, `PUT …/triage/{test}` (approver),
   `POST …/defects`; `GET|PUT|DELETE /api/settings/repos[/{name}]`, `POST …/{name}/test`, `GET …/{name}/files`.
 
+### Jira attachments
+`services/attachments.py`: both Jira connectors download every supported attachment (size limit, images / .xls / .doc
+skipped with a reason) and store what was read in the issue payload (`parsed`: sheets as cell grids, text segments
+with paragraph / page / line refs, SQL text). `detect` finds the header row (first 15 rows) and the role of each
+column from synonym lists; `mapping_rows` handles merged target-table cells; `classify_rule` returns DIRECT, SQL
+(parses with sqlglot and has a function / operator / CASE), WORDS (`rule_from_words`: only when every word is
+understood) or UNREAD (an UNPARSED_RULE question for that column). `requirements.attachment_requirements` turns the
+rows into MAPPING_SPEC requirements (ATTACHMENT_DERIVED, ref `attachment:<file>#<sheet>!row<n>`) and the text segments
+into rules through `extract_rules`; `_drop_repeated` keeps a rule an attachment repeats once. A person's choice per
+sheet (`run.settings.attachment_mapping["<attachment id>::<sheet>"]`: use, header row, roles, target table) is applied
+by `runs.reanalyze_requirements`, which reads the stored ticket again without calling Jira. `attachment_text` adds the
+text (not SQL) to the AI review, each line prefixed with its file and place. API: `GET /api/runs/{id}/attachments`,
+`PUT …/attachments/{att}/mapping`, `GET …/attachments/{att}/sql`.
+
 ### Test-case wording
 `testcase_text.phrase` turns each generated title into one sentence, "Verify that ..." for verification and "Validate
 that ..." for validation (`coverage.vv_class`), using ordered rewrite rules (`clause`); `scenario` names the records a

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { RefreshCw, Pencil, Check, MessageSquareText, Paperclip, ShieldAlert, KeyRound, Link2, Filter, CircleSlash, CheckCircle2, AlertTriangle, Sparkles, Plus, Trash2 } from 'lucide-react'
 import { api } from '../../api.js'
+import Attachments from '../../components/Attachments.jsx'
 import { useRun } from '../RunWorkspace.jsx'
 import StepNav from './StepNav.jsx'
 import { Alert, Badge, Btn, Card, Empty, Loading, Modal, useAction, useLoad } from '../../components/ui.jsx'
@@ -168,7 +169,7 @@ function Answer({ q, onClose, onSaved }) {
 
 /* ------------------------------------------------------------------ page */
 export default function Requirements() {
-  const { runId, reload: reloadRun } = useRun()
+  const { runId, reload: reloadRun, meta } = useRun()
   const [jira, reloadJira] = useLoad(() => api.get(`/runs/${runId}/jira`), [runId])
   const [spec, reloadSpec, specErr] = useLoad(() => api.get(`/runs/${runId}/target-spec`), [runId])
   const [warn] = useLoad(() => api.get(`/runs/${runId}/requirements`), [runId])
@@ -294,6 +295,8 @@ export default function Requirements() {
         </Card>
       </>}
 
+      <Attachments runId={runId} canEdit={meta?.role !== 'viewer'} onChanged={refresh} />
+
       {/* Jira source */}
       <Card title={p ? `${p.key} · ${p.summary}` : 'Jira issue'} sub={p && `${p.issue_type} · ${p.status} · ${p.project?.name || ''}`}
         actions={<>
@@ -310,7 +313,7 @@ export default function Requirements() {
                   {p.comments.map(c => <div key={c.id} className="small" style={{ borderLeft: '3px solid var(--border)', paddingLeft: 8, marginBottom: 8 }}>
                     <b>{c.author}</b> <span className="tiny muted">{c.created}</span><div>{c.body}</div></div>)}</div>
                 <div><h4 className="mb"><Paperclip size={13} /> Attachments ({p.attachments.length})</h4>
-                  {p.attachments.map(a => <div key={a.id} className="small">{a.filename} {a.skipped_reason ? <span className="muted">: {a.skipped_reason}</span> : <Badge s="ACCEPTED">analysed</Badge>}</div>)}</div>
+                  {p.attachments.map(a => <div key={a.id} className="small">{a.filename} {a.skipped_reason ? <span className="muted">: {a.skipped_reason}</span> : <Badge s="ACCEPTED">read</Badge>}</div>)}</div>
               </div>
             </div>
           </details>

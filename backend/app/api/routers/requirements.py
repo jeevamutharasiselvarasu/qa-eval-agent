@@ -186,3 +186,66 @@ def target_spec_sync(run_id: str, db: DB, p: Analyst, body: SyncBody = SyncBody(
     target_spec.refresh(db, run, p.user)
     sync = wf(target_spec.sync_sql, db, run, p.user, body.force)
     return {"sync": sync, "spec": target_spec.build_spec(db, run)}
+
+
+# ------------------------------------------------------------------ attachments of the ticket
+@router.get("/runs/{run_id}/attachments")
+def attachments(run_id: str, db: DB, p: Viewer):
+    """What was read from each attachment: mapping sheets (with the columns used), rules found, skipped files."""
+    from ...services import attachments as att_svc
+
+    run = jira_run(db, run_id, p, "Jira attachments")
+    return {"attachments": att_svc.overview(db, run), "roles": att_svc.ROLE_LABEL}
+
+
+class SheetChoice(BaseModel):
+    sheet: str = Field(max_length=200)
+    use: bool = True
+    header_row: int | None = Field(default=None, ge=0, le=5000)
+    roles: dict[str, str] = Field(default_factory=dict)
+    target_table: str | None = Field(default=None, max_length=200)
+
+
+@router.put("/runs/{run_id}/attachments/{att_id}/mapping")
+def confirm_mapping(run_id: str, att_id: str, body: SheetChoice, db: DB, p: Analyst):
+    """Confirm or correct how a mapping sheet is read; the requirements are read again from the ticket."""
+    from ...services import attachments as att_svc
+
+    run = jira_run(db, run_id, p, "Jira attachments")
+    bad = set(body.roles) - set(att_svc.ROLES)
+    if bad:
+        raise HTTPException(400, f"Unknown column role(s): {', '.join(sorted(bad))}")
+    if body.use and ("target_column" not in body.roles or not ({"source_column", "rule"} & set(body.roles))):
+        raise HTTPException(400, "Choose at least the target column, and the source column or the rule column")
+    items = {a["id"]: a for a in att_svc.overview(db, run)}
+    a = items.get(att_id)
+    sh = next((s for s in (a or {}).get("sheets") or [] if s["name"] == body.sheet), None)
+    if not sh:
+        raise HTTPException(404, "Attachment sheet not found")
+    choice = body.model_dump()
+    if body.use:
+        if body.header_row is None or body.header_row >= len(sh["grid"]):
+            raise HTTPException(400, "Choose the header row (one of the first 40 rows)")
+        header = sh["grid"][body.header_row]
+        missing = [c for c in body.roles.values() if c not in header]
+        if missing:
+            raise HTTPException(400, f"Not in the header row: {', '.join(missing)}")
+    settings = dict(run.settings or {})
+    m = dict(settings.get("attachment_mapping") or {})
+    m[f"{att_id}::{body.sheet}"] = choice
+    settings["attachment_mapping"] = m
+    run.settings = settings
+    wf(run_svc.reanalyze_requirements, db, run, p.user)
+    audit(db, p.user, "ATTACHMENT_MAPPING_CONFIRMED", run.id, "JIRA_ATTACHMENT", att_id, sheet=body.sheet, use=body.use, roles=body.roles)
+    after_change(db, run, p.user)
+    db.commit()
+    return {"attachments": att_svc.overview(db, run), "roles": att_svc.ROLE_LABEL}
+
+
+@router.get("/runs/{run_id}/attachments/{att_id}/sql")
+def attachment_sql(run_id: str, att_id: str, db: DB, p: Viewer):
+    """A SQL file attached to the ticket: shown as a hint only (the reference SQL is built from the requirements)."""
+    from ...services import attachments as att_svc
+
+    run = jira_run(db, run_id, p, "Jira attachments")
+    return wf(att_svc.sql_text, db, run, att_id)

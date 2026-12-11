@@ -7,9 +7,7 @@ AI_INFERRED proposals. Nothing is invented: every rule keeps its exact source se
 
 from __future__ import annotations
 
-import csv
 import hashlib
-import io
 import re
 from dataclasses import dataclass, field
 
@@ -253,39 +251,136 @@ def _num(v: str):
     return float(v) if "." in v else int(v)
 
 
-def extract_attachment_mappings(att: dict) -> list[Extracted]:
-    out: list[Extracted] = []
-    content = att.get("content")
-    if not content or not att["filename"].lower().endswith((".csv", ".tsv")):
-        return out
-    dialect = "excel-tab" if att["filename"].lower().endswith(".tsv") else "excel"
-    rows = list(csv.DictReader(io.StringIO(content), dialect=dialect))
-    if not rows:
-        return out
-    cols = {c.lower().strip(): c for c in rows[0].keys() if c}
-    need = {"source_dataset", "source_column", "target_column"}
-    if not need.issubset(cols):
-        return out
-    for i, r in enumerate(rows, 2):
-        tgt = (r[cols["target_column"]] or "").strip()
-        src_cols = [c.strip() for c in (r[cols["source_column"]] or "").split("|") if c.strip()]
-        rule = (r.get(cols.get("rule", ""), "") or "direct").strip()
-        ds = (r[cols["source_dataset"]] or "").strip()
-        spec = {"target": tgt, "source_dataset": ds, "source_columns": src_cols, "rule": rule}
-        if rule.lower() not in ("direct", "rename", ""):
-            spec["expression"] = rule
-            spec["columns"] = columns_in(rule)
-        out.append(
-            Extracted(
-                "MAPPING_SPEC",
-                f"{ds}.{'|'.join(src_cols)} -> {tgt}: {rule}",
-                spec,
-                "ATTACHMENT_DERIVED",
-                f"attachment:{att['filename']}#row{i}",
-                ",".join(r.get(c, "") or "" for c in rows[0].keys()),
+def _split_cols(v: str) -> list[str]:
+    return [c.strip() for c in re.split(r"[|,;\n]+|\s+\+\s+", v or "") if c.strip()]
+
+
+def mapping_choice(att: dict, sheet: dict, overrides: dict, ticket_text: str) -> dict:
+    """How a sheet is read: the confirmed choice, or the recognised header row, roles and target table."""
+    from . import attachments as att_svc
+
+    o = (overrides or {}).get(f"{att.get('id')}::{sheet['name']}") or {}
+    if o:
+        hr = o.get("header_row")
+        tts = att_svc.target_tables(sheet["rows"], hr, o.get("roles") or {}) if hr is not None and hr < len(sheet["rows"]) else []
+        return {"sheet": sheet["name"], **o, "confirmed": True, "target_tables": tts}
+    det = att_svc.detect(sheet["rows"])
+    tts = att_svc.target_tables(sheet["rows"], det["header_row"], det["roles"]) if det["header_row"] is not None else []
+    tt = None
+    if len(tts) > 1:  # several target tables in one sheet: the one the ticket names, else a question
+        named = [t for t in tts if re.search(rf"\b{re.escape(t.split('.')[-1])}\b", ticket_text, re.I)]
+        tt = named[0] if len(named) == 1 else "__ASK__"
+    return {
+        "sheet": sheet["name"],
+        "use": det["header_row"] is not None,
+        "header_row": det["header_row"],
+        "roles": det["roles"],
+        "target_table": tt,
+        "target_tables": tts,
+        "confirmed": False,
+    }
+
+
+def attachment_requirements(att: dict, res: AnalysisResult, overrides: dict | None = None, ticket_text: str = "") -> None:
+    """Rules from an attachment: mapping-sheet rows (CSV, Excel, Word tables) and rule sentences in documents."""
+    from . import attachments as att_svc
+
+    fn = att["filename"]
+    p = att.get("parsed")
+    if p is None and att.get("content") and fn.lower().endswith((".csv", ".tsv")):  # retrieved before attachments were parsed
+        p = att_svc.parse(fn, att["content"].encode())
+    if not p:
+        return
+    single = fn.lower().endswith((".csv", ".tsv"))
+    warned = False
+    for sh in p.get("sheets") or []:
+        ch = mapping_choice(att, sh, overrides or {}, ticket_text)
+        if not ch.get("use") or ch.get("header_row") is None:
+            continue
+        if ch.get("target_table") == "__ASK__":
+            res.gaps.append(
+                {
+                    "id": _gap_id("ATT_TABLES", fn, sh["name"]),
+                    "gap_type": "AMBIGUOUS",
+                    "description": f"The mapping sheet {fn} ({sh['name']}) covers several target tables "
+                    f"({', '.join(ch['target_tables'][:5])}): choose the one this ticket loads.",
+                    "detail": "Choose it under Attachments on the Requirements step (Check the columns).",
+                    "affected": {"columns": [], "topic": "MAPPING_SHEET"},
+                    "evidence": f"attachment:{fn}#{sh['name']}",
+                }
             )
-        )
-    return out
+            continue
+        for n, v in att_svc.mapping_rows(sh["rows"], ch["header_row"], ch["roles"], ch.get("target_table")):
+            ref = f"attachment:{fn}#row{n}" if single else f"attachment:{fn}#{sh['name']}!row{n}"
+            row = sh["rows"][n - 1]
+            evidence = ",".join(row)
+            if detect_injection(evidence):
+                if not warned:
+                    res.warnings.append(f"Possible prompt-injection text ignored in attachment {fn}")
+                    warned = True
+                continue
+            tgt = v["target_column"].split(".")[-1].strip()
+            src = _split_cols(v.get("source_column", ""))
+            ds = (v.get("source_table") or "").split(".")[-1].strip()
+            if src and "." in src[0] and not ds:  # customers.CUSTOMER_NAME
+                ds = src[0].rsplit(".", 1)[0].split(".")[-1]
+            src = [c.rsplit(".", 1)[-1] for c in src]
+            rule = (v.get("rule") or "").strip()
+            kind, expr = att_svc.classify_rule(rule, src)
+            if kind == "UNREAD":
+                res.gaps.append(
+                    {
+                        "id": _gap_id("ATT_RULE", fn, sh["name"], str(n)),
+                        "gap_type": "UNPARSED_RULE",
+                        "description": f'The mapping sheet says how {tgt} is built in words the agent cannot turn into SQL: "{rule[:200]}"',
+                        "detail": "Write the rule for this column on the Requirements step, or accept it as a limitation.",
+                        "affected": {"columns": [tgt], "topic": "UNPARSED_RULE"},
+                        "evidence": ref,
+                    }
+                )
+                continue
+            if not src and kind != "SQL":
+                continue
+            spec = {"target": tgt, "source_dataset": ds, "source_columns": src, "rule": rule or "direct"}
+            for k in ("target_table", "data_type"):
+                if v.get(k):
+                    spec[k] = v[k]
+            if expr:
+                spec["expression"] = expr
+                spec["columns"] = columns_in(expr)
+            desc = f"{ds + '.' if ds else ''}{'|'.join(src)} -> {tgt}: {rule or 'direct'}"
+            if kind == "WORDS":
+                desc += f" (read as {expr})"
+            res.requirements.append(
+                Extracted(
+                    "MAPPING_SPEC", desc, spec, "ATTACHMENT_DERIVED", ref, evidence, confidence="MEDIUM" if kind == "WORDS" else "HIGH"
+                )
+            )
+    for seg in p.get("segments") or []:
+        if detect_injection(seg["text"]):
+            if not warned:
+                res.warnings.append(f"Possible prompt-injection text ignored in attachment {fn}")
+                warned = True
+            continue
+        res.requirements.extend(extract_rules(TextUnit(f"attachment:{fn}#{seg['ref']}", seg["text"]), "ATTACHMENT_DERIVED"))
+
+
+def _drop_repeated(res: AnalysisResult) -> None:
+    """A rule an attachment repeats (the same join, key, filter or default as the ticket or another attachment) is
+    kept once: the first source wins, the ticket before its attachments."""
+    import json
+
+    seen: set = set()
+    keep = []
+    for e in res.requirements:
+        if e.kind != "ACCEPTANCE_CRITERION" and e.provenance == "ATTACHMENT_DERIVED":
+            k = (e.kind, json.dumps(e.spec, sort_keys=True, default=str).upper())
+            if k in seen:
+                continue
+        if e.kind != "ACCEPTANCE_CRITERION":
+            seen.add((e.kind, json.dumps(e.spec, sort_keys=True, default=str).upper()))
+        keep.append(e)
+    res.requirements = keep
 
 
 def analyze(doc: dict) -> AnalysisResult:
@@ -352,12 +447,13 @@ def analyze(doc: dict) -> AnalysisResult:
                 }
             )
 
+    ticket = "\n".join([doc.get("summary", ""), doc.get("description", "")])
     for att in doc.get("attachments") or []:
-        if att.get("content") and detect_injection(att["content"]):
-            res.warnings.append(f"Possible prompt-injection text in attachment {att['filename']}; review manually")
-        res.requirements.extend(extract_attachment_mappings(att))
         if att.get("skipped_reason"):
             res.warnings.append(f"Attachment {att['filename']} not analysed: {att['skipped_reason']}")
+            continue
+        attachment_requirements(att, res, doc.get("_attachment_mapping") or {}, ticket)
+    _drop_repeated(res)
 
     _structural_gaps(res)
     return res
@@ -428,6 +524,32 @@ def _structural_gaps(res: AnalysisResult) -> None:
 # ------------------------------------------------------------------ persistence
 
 
+AI_ATTACHMENT_CHARS = 30_000
+
+
+def attachment_text(doc: dict) -> str:
+    """The attachments' text for the AI review, each line marked with its file and place (SQL attachments left out:
+    the requirements must not come from developer SQL)."""
+    out, total = [], 0
+    for att in doc.get("attachments") or []:
+        p = att.get("parsed") or {}
+        if att.get("skipped_reason") or p.get("kind") == "SQL":
+            continue
+        lines = [f"[{att['filename']} {s['ref']}] {s['text']}" for s in p.get("segments") or []]
+        for sh in p.get("sheets") or []:
+            lines += [
+                f"[{att['filename']} {sh['name']} row {i}] " + " | ".join(c for c in r if c) for i, r in enumerate(sh["rows"], 1) if any(r)
+            ]
+        for ln in lines:
+            if detect_injection(ln):
+                continue
+            total += len(ln) + 1
+            if total > AI_ATTACHMENT_CHARS:
+                return "\n" + "\n".join(out)
+            out.append(ln)
+    return ("\n\nAttachments:\n" + "\n".join(out)) if out else ""
+
+
 def persist_analysis(db: Session, run_id: str, doc: dict, actor: str, use_ai: bool = True) -> AnalysisResult:
     res = analyze(doc)
     # preserve user-confirmed requirements and gap clarifications across re-analysis
@@ -469,6 +591,7 @@ def persist_analysis(db: Session, run_id: str, doc: dict, actor: str, use_ai: bo
             [doc.get("summary", ""), doc.get("description", "")]
             + [c.get("body", "") for c in doc.get("comments", []) if not detect_injection(c.get("body", ""))]
         )
+        text += attachment_text(doc)
         out, ms, err = timed(llm.propose_rules, text)
         db.add(
             LLMCall(

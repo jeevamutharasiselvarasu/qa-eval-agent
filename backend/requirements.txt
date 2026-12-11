@@ -24,3 +24,6 @@ pymssql==2.3.13
 pyodbc==5.2.0
 PyMySQL==1.1.1
 snowflake-connector-python==5.2.0
+# Jira attachments: Word and PDF documents
+python-docx==1.2.0
+pypdf==6.17.0

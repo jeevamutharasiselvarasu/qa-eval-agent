@@ -220,6 +220,8 @@ export default function TransformationStudio() {
         {out.kind === 'validation' && out.output_schema?.length > 0 && <div className="row wrap gap-s mt"><span className="small muted">Output columns:</span>{out.output_schema.map(c => <span key={c.name} className="chip">{c.name}: {c.type}</span>)}</div>}
       </Card>}
 
+      <SqlHint runId={runId} />
+
       <Card title={<span className="row gap-s"><History size={15} /><h3>Version history</h3></span>} flush>
         {!tr.versions.length ? <Empty>No saved versions yet.</Empty> : (
           <div className="tw"><table className="t">
@@ -251,5 +253,27 @@ export default function TransformationStudio() {
         {view.visual_spec && <details className="mt"><summary className="small">Visual definition</summary><div className="pre">{JSON.stringify(view.visual_spec, null, 2)}</div></details>}
       </Modal>}
     </div>
+  )
+}
+
+/** SQL files attached to the Jira ticket: shown for reference only, never used as the reference SQL. */
+function SqlHint({ runId }) {
+  const [data] = useLoad(() => api.get(`/runs/${runId}/attachments`).catch(() => ({ attachments: [] })), [runId])
+  const [open, setOpen] = useState({})
+  const files = (data?.attachments || []).filter(a => a.kind === 'SQL' && a.status !== 'SKIPPED')
+  if (!files.length) return null
+  const show = async (a) => {
+    if (open[a.id]) { setOpen(o => ({ ...o, [a.id]: null })); return }
+    setOpen(o => ({ ...o, [a.id]: 'loading' }))
+    const r = await api.get(`/runs/${runId}/attachments/${a.id}/sql`)
+    setOpen(o => ({ ...o, [a.id]: r.text }))
+  }
+  return (
+    <Card title="SQL attached to the Jira ticket" sub="For reference only. The reference SQL above is generated from the requirements, not from this file, so the check stays independent of the developer's code. To check this code, use the Dev code check tab.">
+      {files.map(a => <div key={a.id} className="mb-s">
+        <button className="linklike small" onClick={() => show(a)}>{open[a.id] ? 'Hide' : 'Show'} {a.filename} ({a.sql_lines} lines)</button>
+        {open[a.id] && open[a.id] !== 'loading' && <pre className="pre mt-s">{open[a.id]}</pre>}
+      </div>)}
+    </Card>
   )
 }

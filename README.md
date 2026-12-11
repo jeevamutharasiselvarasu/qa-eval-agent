@@ -334,6 +334,26 @@ saved token can't be decrypted and must be re-entered. Only `https` site URLs ar
 
 ---
 
+## 4a. Rules in Jira attachments
+
+The agent reads the ticket's attachments (up to `JIRA_MAX_ATTACHMENT_BYTES`, 5 MB by default) and lists them on the
+Requirements step under **Attachments**, with what each one gave:
+
+| Attachment | What is read |
+|---|---|
+| Excel (.xlsx, .xlsm), CSV / TSV, tables in Word | Mapping sheets: the header row and the columns are recognised from the usual names (Source Table / Field, Target Table / Field, Transformation Logic, Data Type ...). Each row becomes a column rule with its file, sheet and row. A rule that is SQL is used as it is; common words are translated ("Trim and convert to upper case" → `UPPER(TRIM(col))`, "Direct", "As is", "Default 0 if null", "Round to 2 decimal places", "Convert to date"); anything else becomes a question. When a sheet covers several target tables, the one the ticket names is used, otherwise you are asked. |
+| Word (.docx), PDF, .txt, .md, .json | Rule sentences, like in the ticket description (keys, filters, joins, defaults, rounding), with the paragraph or page. A rule the ticket already states is kept once. |
+| .sql | Shown on the SQL step as a hint only: the reference SQL is generated from the requirements, so the check stays independent of the developer's code (use the Dev code check for that). |
+| Images, .xls, .doc, other files | Not read, with the reason (save .xls / .doc as .xlsx / .docx). |
+
+**Check the columns** on a mapping sheet shows how it was read (header row, which column is which, the target
+table) and lets you correct it: the requirements are read again at once. The AI review (when an AI model is set
+up) also reads the attachment text, with each line marked by its file and place. Attachment text that tries to
+give the agent instructions is ignored and reported. The sample ticket **DATA-4321** has an Excel mapping, a Word
+and a PDF document, a SQL file and a screenshot.
+
+---
+
 ## 4b. Read data from Azure Blob Storage / ADLS Gen2
 
 Sources and the target can also come straight from Azure storage instead of an upload. On **New QA run**, switch a
@@ -499,7 +519,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 452 passed (454 with a PostgreSQL test server)
+.\.venv\Scripts\python -m pytest -q                      :: everything: 475 passed (477 with a PostgreSQL test server)
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -511,7 +531,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 92 passed
+npm test              :: 93 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

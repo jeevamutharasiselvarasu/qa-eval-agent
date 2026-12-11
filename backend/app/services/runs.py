@@ -103,7 +103,9 @@ def retrieve_jira(db: Session, run: QARun, actor: str) -> JiraIssue:
     db.add(issue)
     clear_exception(db, run, {"JIRA_RETRIEVAL_FAILED"})
     set_state(db, run, "JIRA_RETRIEVED", actor)
-    res = persist_analysis(db, run.id, doc.to_dict(), actor)
+    res = persist_analysis(
+        db, run.id, {**doc.to_dict(), "_attachment_mapping": (run.settings or {}).get("attachment_mapping") or {}}, actor
+    )
     db.flush()
     from .target_spec import apply_overrides
 
@@ -123,6 +125,23 @@ def retrieve_jira(db: Session, run: QARun, actor: str) -> JiraIssue:
         comments=len(doc.comments),
         attachments=len(doc.attachments),
     )
+    return issue
+
+
+def reanalyze_requirements(db: Session, run: QARun, actor: str) -> JiraIssue:
+    """Read the retrieved ticket again (e.g. after a mapping sheet's columns were confirmed); Jira is not called."""
+    issue = db.scalars(select(JiraIssue).where(JiraIssue.run_id == run.id).order_by(JiraIssue.retrieved_at.desc())).first()
+    if not issue:
+        raise WorkflowError("Retrieve the Jira ticket first", 409)
+    doc = {**issue.payload, "_attachment_mapping": (run.settings or {}).get("attachment_mapping") or {}}
+    res = persist_analysis(db, run.id, doc, actor)
+    db.flush()
+    from .target_spec import apply_overrides
+
+    apply_overrides(db, run.id, actor)
+    issue.warnings = res.warnings
+    db.flush()
+    _gap_state(db, run, actor)
     return issue
 
 

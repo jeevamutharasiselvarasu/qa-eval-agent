@@ -132,18 +132,20 @@ class MockJiraConnector:
         raw = json.loads(path.read_text())
         if raw.get("_simulate_error"):
             raise JiraError(raw["_simulate_error"], f"Simulated Jira error {raw['_simulate_error']}")
+        from . import attachments as att_svc
+
         atts = []
         for a in raw.get("attachments", []):
-            atts.append(
-                {
-                    "id": a["id"],
-                    "filename": a["filename"],
-                    "mime": a.get("mime", "text/plain"),
-                    "size": len(a.get("content", "")),
-                    "content": a.get("content"),
-                    "skipped_reason": None,
-                }
-            )
+            data = base64.b64decode(a["content_b64"]) if a.get("content_b64") else (a.get("content") or "").encode()
+            item = {
+                "id": a["id"],
+                "filename": a["filename"],
+                "mime": a.get("mime", "text/plain"),
+                "size": len(data),
+                "content": None,
+                "skipped_reason": att_svc.skip_reason(a["filename"]),
+            }
+            atts.append(att_svc.enrich(item, None if item["skipped_reason"] else data))
         return JiraDocument(
             key=key,
             id=str(raw.get("id", key)),
@@ -298,14 +300,18 @@ class JiraCloudConnector:
                 "content": None,
                 "skipped_reason": None,
             }
-            ext = Path(a["filename"]).suffix.lower()
-            if ext not in TEXT_ATTACHMENT_TYPES:
-                item["skipped_reason"] = f"Unsupported attachment type {ext} (text-based types only in Phase 1)"
+            from . import attachments as att_svc
+
+            reason = att_svc.skip_reason(a["filename"])
+            if reason:
+                item["skipped_reason"] = reason
             elif a.get("size", 0) > self.max_att:
-                item["skipped_reason"] = "Attachment exceeds size limit"
+                item["skipped_reason"] = (
+                    f"Larger than the attachment limit ({self.max_att // 1_000_000} MB, setting JIRA_MAX_ATTACHMENT_BYTES)"
+                )
             else:
                 r = self._get(f"/rest/api/3/attachment/content/{a['id']}")
-                item["content"] = r.content.decode("utf-8", errors="replace")
+                att_svc.enrich(item, r.content)
             atts.append(item)
         links = []
         for link in f.get("issuelinks", []) or []:
