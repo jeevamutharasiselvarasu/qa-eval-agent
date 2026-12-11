@@ -3,6 +3,7 @@ import { PlugZap, Save, CheckCircle2, XCircle, KeyRound } from 'lucide-react'
 import { api } from '../api.js'
 import { Alert, Badge, Btn, Card, Loading, PageHeader, fmtDate, useAction, useLoad } from '../components/ui.jsx'
 import DbConnections from '../components/DbConnections.jsx'
+import RepoConnections from '../components/RepoConnections.jsx'
 
 export default function Settings({ meta, onSaved }) {
   const [cfg, reload] = useLoad(() => api.get('/settings/jira'), [])
@@ -84,6 +85,7 @@ export default function Settings({ meta, onSaved }) {
         </div>
       </div>
       <div className="mt"><DbConnections isAdmin={isAdmin} /></div>
+      <div className="mt"><RepoConnections isAdmin={isAdmin} /></div>
     </div>
   )
 }

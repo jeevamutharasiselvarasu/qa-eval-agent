@@ -31,7 +31,7 @@ export default function Defects() {
   return (
     <div className="col">
       <Card title={<span className="row gap-s"><Bug size={16} /><h3>Defects ({live.length})</h3></span>}
-        sub="Drafted by the agent after every run: one defect per distinct cause, with the verified root cause, the failed tests and the traced records. Nothing is posted to Jira until you confirm it. Later runs verify each defect: fixed when all its tests pass, reopened when they fail again."
+        sub="Drafted by the agent after every run (one defect per distinct cause, with the verified root cause, the failed tests and the traced records) and from the dev code check failures a QA lead marked as developer defects. Nothing is posted to Jira until you confirm it. Later runs and rounds verify each defect: fixed when all its tests pass, reopened when they fail again."
         actions={<div className="row wrap gap-s">
           {canEdit && <Btn icon={RefreshCw} busy={busy === 'draft'} onClick={() => go('draft', () => api.post(`/runs/${runId}/defects/draft`), 'Defects drafted from the latest run')}>Draft from latest run</Btn>}
           <Btn icon={Download} disabled={!live.length} onClick={() => api.download(`/runs/${runId}/defects/export.csv`, `${runId}_defects.csv`)}>Export CSV</Btn>
@@ -41,7 +41,7 @@ export default function Defects() {
           <thead><tr><th>Defect</th><th>Status</th><th>Severity</th><th>Title</th><th>Tests</th><th>Jira</th><th /></tr></thead>
           <tbody>{list.map(d => (
             <tr key={d.id} style={d.status === 'DISCARDED' ? { opacity: 0.55 } : undefined}>
-              <td className="mono tiny">{d.id}<div className="muted">{fmtDate(d.updated_at)}</div></td>
+              <td className="mono tiny">{d.id}<div className="muted">{fmtDate(d.updated_at)}</div>{d.source === 'DEV_CHECK' && <Badge className="outline" title="Found by the dev code check">dev code</Badge>}</td>
               <td><Badge s={STATUS[d.status]}>{d.status.toLowerCase()}</Badge></td>
               <td><Badge s={SEV[d.severity]}>{d.severity.toLowerCase()}</Badge></td>
               <td className="small"><button className="linklike" onClick={() => setOpen({ ...d })}>{d.title}</button>

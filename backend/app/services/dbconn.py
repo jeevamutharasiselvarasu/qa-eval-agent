@@ -70,6 +70,7 @@ def public(name: str, v: dict, has_password: bool) -> dict:
 
 
 FIELDS = (
+    "dev_sandbox",  # an admin allows the dev code check to create a temporary schema here (development databases only)
     "type",
     "host",
     "port",
@@ -125,6 +126,7 @@ def save_connection(db: Session, name: str, data: dict, actor: str) -> dict:
             raise DbError("The port must be a number between 1 and 65535") from e
     else:
         v["port"] = TYPES[t]["port"]
+    v["dev_sandbox"] = bool(data.get("dev_sandbox"))
     if t == "sqlserver":
         v["encrypt"] = True if v.get("encrypt") is None else bool(v["encrypt"])
         v["trust_server_certificate"] = bool(v.get("trust_server_certificate"))
@@ -181,9 +183,12 @@ def _odbc_driver() -> str | None:
     return names[0] if names else None
 
 
-def connect(cfg: dict):
-    """A DB-API connection for a saved configuration (read-only use)."""
+def connect(cfg: dict, writable: bool = False):
+    """A DB-API connection for a saved configuration. Read-only, except for the dev code check's sandbox run on a
+    connection an admin marked as a development sandbox (devsandbox.py)."""
     t = cfg["type"]
+    if writable and not cfg.get("dev_sandbox"):
+        raise DbError(f"'{cfg.get('name')}' is not marked as a development sandbox (Settings → Database connections)", 403)
     try:
         if t == "sqlserver":
             drv = _odbc_driver()
@@ -208,9 +213,9 @@ def connect(cfg: dict):
                     auth,
                     f"UID={{{cfg.get('user')}}};" if cfg.get("user") and cfg.get("auth") not in ("entra_integrated", "windows") else "",
                     f"PWD={{{cfg.get('password')}}};" if cfg.get("password") and cfg.get("auth") in ("password", "entra_password") else "",
-                    "Connection Timeout=20;ApplicationIntent=ReadOnly;",
+                    "Connection Timeout=20;" + ("" if writable else "ApplicationIntent=ReadOnly;"),
                 ]
-                return pyodbc.connect("".join(parts), readonly=True)
+                return pyodbc.connect("".join(parts), readonly=not writable)
             import pymssql
 
             return pymssql.connect(
@@ -254,7 +259,7 @@ def connect(cfg: dict):
                 password=cfg.get("password") or None,
                 connect_timeout=20,
                 sslmode=cfg.get("sslmode") or "prefer",
-                options="-c default_transaction_read_only=on",
+                options="" if writable else "-c default_transaction_read_only=on",
                 application_name="S2T QA Agent",
             )
         if t == "mysql":
@@ -273,7 +278,7 @@ def connect(cfg: dict):
         if t == "sqlite":
             import sqlite3
 
-            return sqlite3.connect(f"file:{cfg['host']}?mode=ro", uri=True, timeout=20)
+            return sqlite3.connect(f"file:{cfg['host']}?mode={'rwc' if writable else 'ro'}", uri=True, timeout=20)
     except DbError:
         raise
     except ImportError as e:
@@ -419,27 +424,32 @@ def fetch_to_parquet(cfg: dict, sql: str, out: Path, row_limit: int = DEFAULT_RO
             cur.execute(sql)
         except Exception as e:  # noqa: BLE001
             raise DbError(f"The query failed on {cfg.get('name')}: {_scrub(e, cfg)}", 422) from e
-        if not cur.description:
-            raise DbError("The query returned no result set")
-        names, seen = [], {}
-        for d in cur.description:  # unique, non-blank column names
-            n = str(d[0] or "").strip() or f"COLUMN_{len(names) + 1}"
-            seen[n.upper()] = seen.get(n.upper(), 0) + 1
-            names.append(n if seen[n.upper()] == 1 else f"{n}_{seen[n.upper()]}")
-        cols: list[list] = [[] for _ in names]
-        n = 0
-        while True:
-            batch = cur.fetchmany(20000)
-            if not batch:
-                break
-            n += len(batch)
-            if n > row_limit:
-                raise DbError(f"The result has more than {row_limit:,} rows: filter it with a query or raise the row limit", 413)
-            for r in batch:
-                for i, v in enumerate(r):
-                    cols[i].append(v)
+        return cursor_to_parquet(cur, out, row_limit)
     finally:
         con.close()
+
+
+def cursor_to_parquet(cur, out: Path, row_limit: int = DEFAULT_ROW_LIMIT) -> dict:
+    """The result set of an executed cursor, as Parquet with a type per column."""
+    if not cur.description:
+        raise DbError("The query returned no result set")
+    names, seen = [], {}
+    for d in cur.description:  # unique, non-blank column names
+        n = str(d[0] or "").strip() or f"COLUMN_{len(names) + 1}"
+        seen[n.upper()] = seen.get(n.upper(), 0) + 1
+        names.append(n if seen[n.upper()] == 1 else f"{n}_{seen[n.upper()]}")
+    cols: list[list] = [[] for _ in names]
+    n = 0
+    while True:
+        batch = cur.fetchmany(20000)
+        if not batch:
+            break
+        n += len(batch)
+        if n > row_limit:
+            raise DbError(f"The result has more than {row_limit:,} rows: filter it with a query or raise the row limit", 413)
+        for r in batch:
+            for i, v in enumerate(r):
+                cols[i].append(v)
     table = pa.table({nm: _column(c) for nm, c in zip(names, cols, strict=True)}) if names else pa.table({})
     pq.write_table(table, out)
     return {"rows": n, "columns": names}

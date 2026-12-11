@@ -373,6 +373,8 @@ class Defect(Base):
     jira_key: Mapped[str | None] = mapped_column(String(32), nullable=True)
     jira_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     history: Mapped[list] = mapped_column(JSON, default=list)  # [{at, by, event, execution}]
+    # EXECUTION: from a test run on the uploaded data; DEV_CHECK: from the dev code check (execution_id = the round)
+    source: Mapped[str] = mapped_column(String(16), default="EXECUTION")
     created_by: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -396,6 +398,78 @@ class Schedule(Base):
     history: Mapped[list] = mapped_column(JSON, default=list)  # the last 20 scheduled runs
     created_by: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GoldenPack(Base):
+    """The golden test pack of a run (golden.py): generated source tables with a record for every test case, and the
+    expected output (the reference SQL, or the standalone configuration, run on them). Files live in the run folder."""
+
+    __tablename__ = "qa_golden_packs"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("GPK"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("qa_runs.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    basis: Mapped[str] = mapped_column(String(80), default="")  # inputs hash: stale when the SQL / tests / data change
+    origin: Mapped[str] = mapped_column(String(16), default="GENERATED")  # GENERATED | EDITED (uploaded by a person)
+    sql_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sql_hash: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    records: Mapped[list] = mapped_column(JSON, default=list)  # planted records: {file, row, key, kind, case}
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DevCode(Base):
+    """Developer code read for the dev code check (devcode.py): where it came from and what it contains."""
+
+    __tablename__ = "qa_dev_code"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("CODE"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("qa_runs.id", ondelete="CASCADE"), index=True)
+    origin: Mapped[dict] = mapped_column(JSON, default=dict)  # {kind: REPO|UPLOAD|PASTE, repo, ref, commit}
+    files: Mapped[list] = mapped_column(JSON, default=list)  # [{path, sha256, lines}]
+    kind: Mapped[str] = mapped_column(String(16), default="SQL")  # SQL | DBT
+    dialect: Mapped[str] = mapped_column(String(16), default="tsql")
+    analysis: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DevCheck(Base):
+    """One round of the dev code check: the developer's output for the golden pack compared with the expected output."""
+
+    __tablename__ = "qa_dev_checks"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("DVC"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("qa_runs.id", ondelete="CASCADE"), index=True)
+    round: Mapped[int] = mapped_column(Integer, default=1)
+    pack_id: Mapped[str] = mapped_column(String(32))
+    pack_version: Mapped[int] = mapped_column(Integer, default=1)
+    method: Mapped[str] = mapped_column(String(16), default="OUTPUT")  # OUTPUT (uploaded) | CODE (run here)
+    code_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    code: Mapped[dict] = mapped_column(JSON, default=dict)  # origin, dialect, table map, output table
+    output: Mapped[dict] = mapped_column(JSON, default=dict)  # {file, rows, columns, from}
+    reference: Mapped[dict] = mapped_column(JSON, default=dict)  # {sql_version, sql_hash, approved}
+    status: Mapped[str] = mapped_column(String(16), default="COMPLETED")  # COMPLETED | FAILED
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    results: Mapped[list] = mapped_column(JSON, default=list)  # one entry per test case
+    diff: Mapped[dict] = mapped_column(JSON, default=dict)  # whole-output row comparison
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DevTriage(Base):
+    """A person's decision on a test that failed in the dev code check."""
+
+    __tablename__ = "qa_dev_triage"
+    run_id: Mapped[str] = mapped_column(ForeignKey("qa_runs.id", ondelete="CASCADE"), primary_key=True)
+    test_case_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    # DEV_DEFECT | REFERENCE_ERROR | REQUIREMENT_UNCLEAR
+    decision: Mapped[str] = mapped_column(String(24))
+    note: Mapped[str] = mapped_column(Text, default="")
+    check_id: Mapped[str] = mapped_column(String(32))  # the round it was decided on
+    gap_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # the open question it raised
+    history: Mapped[list] = mapped_column(JSON, default=list)
+    decided_by: Mapped[str] = mapped_column(String(128))
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Report(Base):

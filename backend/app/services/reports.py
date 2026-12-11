@@ -11,7 +11,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..core.common import audit, mask_records, run_dir, set_state
+from ..core.common import audit, mask_records, record_error, run_dir, set_state
 from ..models import (
     Approval,
     AuditLog,
@@ -542,6 +542,13 @@ def collect(db: Session, run: QARun, execution_ids: list[str] | None = None) -> 
     data["conclusion"] = conclusion(data["summary"], data["test_results"])
     data["configuration"] = run.comparison if run.mode == "STANDALONE" else None
     data["coverage"] = coverage_svc.compute(db, run, ex_ids[0] if ex_ids else None)
+    try:
+        from . import devcheck
+
+        data["dev_check"] = devcheck.summary(db, run)
+    except Exception as e:  # noqa: BLE001 - the report stands without this part
+        data["dev_check"] = None
+        record_error(db, run.id, "REPORT", f"Dev code check summary failed: {e}")
     return data
 
 

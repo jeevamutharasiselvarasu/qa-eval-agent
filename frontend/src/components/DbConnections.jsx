@@ -8,7 +8,7 @@ const AUTH_LABEL = {
   entra_integrated: 'Microsoft Entra ID: this Windows account', windows: 'Windows account (on-premises)', externalbrowser: 'Single sign-on in a browser window (SSO)',
 }
 const HOST = { sqlserver: ['Server', 'myserver.database.windows.net'], snowflake: ['Account identifier', 'myorg-myaccount'], postgres: ['Host', 'db.example.com'], mysql: ['Host', 'db.example.com'] }
-const blank = (type = 'sqlserver') => ({ name: '', type, host: '', port: '', database: '', schema: '', user: '', password: '', auth: 'password', warehouse: '', role: '', encrypt: true, trust_server_certificate: false, sslmode: '' })
+const blank = (type = 'sqlserver') => ({ name: '', dev_sandbox: false, type, host: '', port: '', database: '', schema: '', user: '', password: '', auth: 'password', warehouse: '', role: '', encrypt: true, trust_server_certificate: false, sslmode: '' })
 
 /** Named database connections for sources and targets read from SQL tables. Passwords are stored encrypted and never shown. */
 export default function DbConnections({ isAdmin }) {
@@ -45,7 +45,7 @@ export default function DbConnections({ isAdmin }) {
             <td className="mono small">{c.name}</td>
             <td className="small">{c.label}{c.database ? <div className="tiny muted">{c.database}{c.schema ? ` · ${c.schema}` : ''}</div> : null}</td>
             <td className="small mono" style={{ overflowWrap: 'anywhere' }}>{c.host}{c.port ? `:${c.port}` : ''}</td>
-            <td className="tiny">{AUTH_LABEL[c.auth] || c.auth}{c.user ? <div className="muted">{c.user}</div> : null}{c.has_password && <Badge className="outline"><KeyRound size={10} /> password saved</Badge>}</td>
+            <td className="tiny">{AUTH_LABEL[c.auth] || c.auth}{c.user ? <div className="muted">{c.user}</div> : null}{c.has_password && <Badge className="outline"><KeyRound size={10} /> password saved</Badge>}{c.dev_sandbox && <Badge className="outline" title="The dev code check may create a temporary schema here">sandbox</Badge>}</td>
             <td><div className="row gap-s">
               <Btn icon={PlugZap} busy={busy === `t-${c.name}`} onClick={() => test(c.name)}>Test</Btn>
               {isAdmin && <Btn onClick={() => { setF({ ...blank(c.type), ...Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v ?? ''])), password: '' }); setIsNew(false) }}>Edit</Btn>}
@@ -73,6 +73,7 @@ export default function DbConnections({ isAdmin }) {
           <label className="row gap-s"><input type="checkbox" checked={!!f.encrypt} onChange={set('encrypt')} />Encrypt the connection</label>
           <label className="row gap-s"><input type="checkbox" checked={!!f.trust_server_certificate} onChange={set('trust_server_certificate')} />Trust the server certificate (self-signed, on-premises)</label>
         </div>}
+        {f.type !== 'sqlite' && <label className="row gap-s small mt-s"><input type="checkbox" checked={!!f.dev_sandbox} onChange={set('dev_sandbox')} />Development sandbox: the dev code check may create a temporary schema here, run the developer's code in it and drop it (never a production database; use a login that may create a schema)</label>}
         {f.type === 'sqlserver' && f.auth !== 'password' && <div className="tiny muted mt-s">Microsoft Entra ID and Windows sign-in need the free "ODBC Driver 18 for SQL Server" from Microsoft installed on the machine that runs the app.</div>}
         <div className="row gap-s mt"><span className="grow" /><button className="btn" onClick={() => setF(null)}>Cancel</button>
           <Btn className="primary" icon={Save} busy={busy === 'save'} disabled={!f.name || !f.host} onClick={save}>Save connection</Btn></div>

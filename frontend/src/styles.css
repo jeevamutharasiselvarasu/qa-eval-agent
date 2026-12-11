@@ -274,3 +274,9 @@ button.chip.click:hover { border-color: var(--border-strong); background: var(--
 .exec-grid { grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); }
 .exec-grid > * { min-width: 0; }
 @media (max-width: 900px) { .exec-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* dev code check: the triage view (requirement · expected · developer) */
+.modal:has(.triage) { width: min(1120px, 100%); }
+.triage > * { min-width: 0; }
+.triage .pre { max-height: 220px; }
+@media (max-width: 900px) { .triage { grid-template-columns: minmax(0, 1fr); } }

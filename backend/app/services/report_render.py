@@ -108,7 +108,80 @@ MODE_LABEL = {"JIRA": "Jira-driven validation", "STANDALONE": "Standalone valida
 
 
 def sections(data: dict) -> list[tuple[str, str]]:
-    return CORE + APPENDIX.get(data["summary"].get("validation_mode") or "JIRA", APPENDIX["JIRA"])
+    core = list(CORE)
+    if data.get("dev_check"):  # before the conclusion
+        core.insert(len(core) - 1, ("devcheck", "Dev code check"))
+    return core + APPENDIX.get(data["summary"].get("validation_mode") or "JIRA", APPENDIX["JIRA"])
+
+
+def dev_check_rows(dv: dict | None) -> list[dict]:
+    """The dev code check as setting / value rows (HTML and Excel)."""
+    if not dv:
+        return []
+    s = dv.get("summary") or {}
+    code = dv.get("code") or {}
+    rows_ = dv.get("rows") or {}
+    cov = dv.get("pack_coverage") or {}
+    ref = dv.get("reference") or {}
+    tri = dv.get("triage") or {}
+    out_ = dv.get("output") or {}
+    where = (
+        f"{code.get('repo')} @ {(code.get('commit') or '')[:12]} ({code.get('ref') or ''})"
+        if code.get("repo")
+        else {"UPLOAD": "uploaded files", "PASTE": "pasted SQL"}.get(code.get("kind"), "")
+    )
+    out = [
+        {
+            "setting": "Round",
+            "value": f"{dv.get('round')} of {dv.get('rounds')} · {(_s(dv.get('when')))[:16].replace('T', ' ')} by {dv.get('by')}",
+        },
+        {
+            "setting": "How it was checked",
+            "value": "The code was run here on the golden pack"
+            if dv.get("method") == "CODE"
+            else "The pipeline's output for the golden pack was uploaded",
+        },
+        {"setting": "Code", "value": where or "–"},
+        {
+            "setting": "Output",
+            "value": f"{out_.get('file') or '–'} ({out_.get('rows') or rows_.get('dev_rows') or 0} rows)",
+        },
+        {
+            "setting": "Golden pack",
+            "value": f"v{dv.get('pack_version')} · {cov.get('covered', '–')} of {cov.get('test_cases', '–')} test cases covered",
+        },
+        {
+            "setting": "Result",
+            "value": f"{s.get('verdict', dv.get('status'))}: {s.get('PASS', 0)} pass · {s.get('FAIL', 0)} fail · "
+            f"{s.get('ERROR', 0)} error · {s.get('REFERENCE_FAILS', 0)} fail on the expected output too · {s.get('BLOCKED', 0)} blocked",
+        },
+        {
+            "setting": "Records",
+            "value": f"{rows_.get('matched', '–')} matched · {rows_.get('missing', '–')} missing · {rows_.get('extra', '–')} extra"
+            + (f" · values differ in {', '.join(dv.get('columns_differing') or [])}" if dv.get("columns_differing") else ""),
+        },
+        {
+            "setting": "Decisions",
+            "value": f"{tri.get('DEV_DEFECT', 0)} developer defect(s) · {tri.get('REFERENCE_ERROR', 0)} reference error(s) · "
+            f"{tri.get('REQUIREMENT_UNCLEAR', 0)} unclear requirement(s) · {tri.get('undecided', 0)} not decided",
+        },
+        {
+            "setting": "Reference",
+            "value": (
+                f"SQL v{ref.get('sql_version')} ({'approved' if ref.get('approved') else 'not approved'})"
+                if ref.get("sql_version")
+                else "Saved configuration"
+            )
+            + (
+                " · changed after the dev code was first read: check it was a decided reference error"
+                if dv.get("reference_changed_after_code")
+                else ""
+            ),
+        },
+    ]
+    if dv.get("error"):
+        out.append({"setting": "Error", "value": dv["error"]})
+    return out
 
 
 def config_rows(cfg: dict | None) -> list[dict]:
@@ -344,7 +417,8 @@ def html_context(data: dict, generated_at: datetime | None = None) -> dict:
         ],
         "column_rules": [m for m in data["mappings"] if m.get("target_column")],
         "sections": secs,
-        "section_no": {k: ("ABCDEFGHIJ"[i] if i < len(CORE) else "") for i, (k, _) in enumerate(secs)},
+        "section_no": {k: ("ABCDEFGHIJ"[i] if not t.startswith("Appendix") else "") for i, (k, t) in enumerate(secs)},
+        "dev_rows": dev_check_rows(data.get("dev_check")),
         "color": COLOR,
         "bg": BG,
         "status_label": STATUS_LABEL,
@@ -649,6 +723,21 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
         )
     else:
         _sheet(wb, "Configuration", config_rows(data.get("configuration")), [("setting", "Setting"), ("value", "Value")])
+    if data.get("dev_check"):
+        _sheet(wb, "Dev code check", dev_check_rows(data["dev_check"]), [("setting", "Item"), ("value", "Value")])
+        _sheet(
+            wb,
+            "Dev code failures",
+            data["dev_check"].get("failures") or [],
+            [
+                ("test_case", "Test case"),
+                ("title", "Title"),
+                ("expected", "Expected"),
+                ("actual", "Developer output"),
+                ("where", "Where in the code"),
+                ("decision", "Decision"),
+            ],
+        )
     _sheet(wb, "Audit events", data["audit"]["events"])
     for sheet in wb.worksheets:  # printable: fit every sheet to the page width, header row repeated
         sheet.sheet_properties.pageSetUpPr.fitToPage = True

@@ -179,6 +179,18 @@
   <p class="muted">No failures to analyse.</p>
   {%- endfor %}
 
+  {%- if data.dev_check %}
+  {{ h2('devcheck', 'Dev code check') }}
+  <p class="lead">The developer's code was checked on the golden test pack: generated source records with at least one record for every test case,
+    and the expected output built from the requirements alone. A failure becomes a defect only when a person decides it is the developer's.</p>
+  {{ table(dev_rows, [('setting', 'Item'), ('value', 'Value')]) }}
+  {%- if data.dev_check.failures %}
+  <h3>Failures</h3>
+  {{ table(data.dev_check.failures, [('test_case', 'Test case'), ('title', 'Title'), ('expected', 'Expected'), ('actual', 'Developer output'),
+                                     ('where', 'Where in the code'), ('decision', 'Decision')]) }}
+  {%- endif %}
+  {%- endif %}
+
   {{ h2('conclusion', 'Final QA conclusion') }}
   <div class="conclusion" style="background:{{ bg[verdict.status] }};color:{{ color[verdict.status] }}"><b>{{ concl.title }}</b>{{ concl.text }}</div>
 

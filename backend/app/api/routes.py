@@ -7,6 +7,7 @@ from .routers import (
     databases,
     datasets,
     defects,
+    devcheck,
     executions,
     overview,
     reports,
@@ -35,5 +36,6 @@ for _module in (
     defects,
     schedules,
     databases,
+    devcheck,
 ):
     router.include_router(_module.router)

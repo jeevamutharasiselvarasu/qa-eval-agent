@@ -126,7 +126,9 @@ def draft_for_execution(db: Session, run: QARun, ex: Execution, actor: str) -> d
             home = next((k for k in groups if k.startswith("RECORDS|")), None)
         if home:
             groups[home].extend(groups.pop(key))
-    existing = {d.group_key: d for d in db.scalars(select(Defect).where(Defect.run_id == run.id))}
+    existing = {  # defects of the dev code check are verified by its rounds, not by runs on the uploaded data
+        d.group_key: d for d in db.scalars(select(Defect).where(Defect.run_id == run.id)) if (d.source or "EXECUTION") == "EXECUTION"
+    }
     created = updated = 0
     for key, tests in groups.items():
         title, desc, sev, cause = _text(run, ex, tests)

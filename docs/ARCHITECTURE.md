@@ -135,6 +135,63 @@ inferred per column, which then goes through `runs.upload_dataset` like an uploa
 again (`scheduler.reload_from_storage`). The PostgreSQL integration test runs when `QA_TEST_PG=host:port` points at a
 server with the sample in database `qa_sample`, schema `sales`.
 
+### Dev code check (golden pack, the developer's code, triage)
+* `services/golden.py`: `GoldenPack` per version. `build` reuses the synthetic-data `Builder` (records for every
+  situation, tagged with what they create), writes the source CSVs, reads them back through the upload parser and runs
+  the requirements side on them (`execute` of the current reference SQL, or `standalone.expected_sql`) into
+  `expected.parquet`; `expected_csv.parquet` is the same read back from CSV (a CSV output is compared with it, so a
+  blank and a null read the same on both sides). Coverage: each validation test's scope query runs on the pack
+  (`coverage.scope_counts`). `basis` = test-pack inputs + the tests: a changed SQL / requirement / data / test makes the
+  pack stale and blocks new rounds. `upload_edited` accepts the downloaded zip with rows changed (same columns only).
+* `services/devcheck.py`: a `DevCheck` round evaluates every active test with `execution._evaluate` on (pack sources,
+  expected, developer output aligned to the expected column names), and the same tests on the expected output itself:
+  a test the expected output fails too is `REFERENCE_FAILS` (the requirements leave the case open), not the
+  developer's. File checks are skipped for table outputs. `row_diff` compares on the business key (duplicates paired
+  in value order), with examples tagged by the planted record (`GoldenPack.records`). `DevTriage` (per test case):
+  `DEV_DEFECT | REFERENCE_ERROR | REQUIREMENT_UNCLEAR` (the last opens `RequirementGap GAP-DEV-<test>`). `draft_defects`
+  creates `Defect(source="DEV_CHECK")` only for developer defects, grouped by column and code line; `verify_defects`
+  marks them FIXED / REOPENED on later rounds (execution drafting ignores them). `summary` feeds the report section.
+* `services/devcode.py`: code from uploads / paste / `repos.py`. Preprocessing only blanks text (GO, SET NOCOUNT,
+  transactions, PRINT, CATCH blocks, the procedure wrapper; dbt tags rendered with their newlines kept), so sqlglot's
+  token positions are the developer's own line numbers. `parse` classifies statements (allowed: SELECT, CREATE
+  TABLE|VIEW, SELECT INTO, INSERT, UPDATE, DELETE, MERGE, DROP, TRUNCATE, ALTER; variables / EXEC / dynamic SQL are
+  explained errors), and lists created, written and outside tables. `run`: fresh in-memory DuckDB, pack tables loaded,
+  an output table that the code only writes is created empty with the expected columns, then external access off and
+  configuration locked; each statement is renamed (outside tables -> mapped pack tables, others flattened) and
+  transpiled to DuckDB; COPY / PRAGMA / file and system functions are refused; a 120 s interrupt. dbt models run as views
+  in dependency order. `locate` finds the expression that builds a column (INSERT column position, projection alias,
+  UPDATE / MERGE SET) and follows pass-through columns into temp tables / models (up to 3 hops); for record-level
+  tests the WHERE / JOIN / GROUP BY / QUALIFY lines of the output and the tables it reads.
+* Pack strength (`golden.strength`): `root_cause.Investigator.sql_variants` plants each typical bug in the reference
+  (per output column, plus record-level ones: join type, dropped / moved filters); a bug is caught when the output on
+  the pack changes (rounds compare the whole output, so any change fails). `strengthen` builds candidate packs with
+  other seeds (even seeds: two more decimals; every third: duplicated rows in the other sources), keeps the record
+  groups whose output key differs between reference and bug, renumbers their generated codes consistently across the
+  linked tables, and saves them as a new pack version (`origin = STRENGTHENED`). Known-equivalent variations
+  (COALESCE around COUNT) are not counted.
+* `services/packsql.py`: CREATE TABLE + INSERT (batches of 500) per dialect from the pack Parquet (types mapped per
+  database; N'...' strings in SQL Server; plain identifiers unquoted in PostgreSQL / Snowflake so the developer's
+  unquoted names match); in every pack download as `load/*.sql`, and used by the sandbox run.
+* Dialect behaviour (`devcode.emulate`, `dialect_notes`): whole-number division through the `__qa_div` macro (SQL
+  Server, PostgreSQL: `Div.typed`), LEN -> LENGTH(RTRIM()), text `+` -> `||` (SQL Server), LIKE -> ILIKE and
+  `default_collation = nocase` for case-insensitive databases (default for SQL Server and MySQL). Differences it cannot
+  copy are listed per line as "check".
+* `services/devsandbox.py`: on a connection with `dev_sandbox` (admin setting; `dbconn.connect(writable=True)` refuses
+  otherwise): every statement is renamed into a new schema `qa_pack_<random>` and checked (no unparsed statements,
+  EXEC, dynamic SQL, file / server functions such as OPENROWSET, xp_, dblink, pg_read_file) before anything runs; the
+  pack is loaded with `packsql`, the code runs in its own dialect (temporary tables become schema tables, SQL Server
+  keeps SELECT INTO), the output is read with `dbconn.cursor_to_parquet`, and the schema is dropped in a `finally`.
+  Tested end to end on PostgreSQL (`QA_TEST_PG`, login `qa_sandbox` with CREATE on the database).
+* Whole-output differences no test reports become `OUT-<column>` / `OUT-RECORDS` results (FAIL, can be triaged and
+  drafted as defects like any other).
+* `services/repos.py`: GitHub (incl. Enterprise base URL), Bitbucket Cloud, Azure DevOps over their REST APIs with GET
+  requests only; token in `AppSetting repo:<name>` (encrypted, never returned, scrubbed from errors); `resolve` ref ->
+  commit, `list_files` (.sql / .yml), `read`. Limits: 300 files, 2 MB each, 20 MB in total.
+* API: `GET /api/runs/{id}/dev-check`, `POST …/dev-check/pack`, `GET …/pack/download[?expected=true]`,
+  `POST …/pack/upload`, `GET …/pack/preview`, `POST …/output` (file) and `…/output/sql`, `POST …/code/upload|paste|repo`,
+  `POST …/code/{cid}/analyze|run`, `GET …/code/{cid}/file`, `GET …/rounds/{rid}`, `PUT …/triage/{test}` (approver),
+  `POST …/defects`; `GET|PUT|DELETE /api/settings/repos[/{name}]`, `POST …/{name}/test`, `GET …/{name}/files`.
+
 ### Test-case wording
 `testcase_text.phrase` turns each generated title into one sentence, "Verify that ..." for verification and "Validate
 that ..." for validation (`coverage.vv_class`), using ordered rewrite rules (`clause`); `scenario` names the records a
@@ -361,11 +418,18 @@ these defects, which are now fixed and covered by `tests/test_round2_regressions
 
 
 ### Honest limitations to know
+* Dev code check: the sandbox run on SQL Server, Snowflake and MySQL is built but tested only on PostgreSQL. Code runs
+  here only when it is SQL / dbt that sqlglot can translate to DuckDB; dialect-specific
+  functions without a DuckDB equivalent, variables, EXEC, dynamic SQL, cursors and macros other than the common dbt ones
+  need the "upload the output" path. Repository reading is tested against mocked GitHub / Bitbucket / Azure DevOps APIs,
+  not against the live services. The golden pack is small and generated: it proves the logic case by case, not
+  performance or behaviour on real volumes.
 * Standalone mode compares values as they are (after the configured compare mode, trim and case options); it does not
   derive values, so a calculated target column cannot be paired, and it reads one source file. Use Jira mode for
   derived columns or several sources.
 * The suggestion pairs columns by name and by shared values; it is a starting point and must be reviewed.
-* Edge cases are only tested when the uploaded data contains them; otherwise they are SKIPPED. The expected values
+* Edge cases are only tested when the uploaded data contains them; otherwise they are SKIPPED (the dev code check's
+  golden pack has a record for each of them). The expected values
   come from the approved reference SQL, so they are only as correct as the requirements it was generated from.
 * A filter on the right side of a LEFT JOIN is placed **before** the join in AI drafts, and this is recorded as an
   explicit assumption in the code comment and version note for review.

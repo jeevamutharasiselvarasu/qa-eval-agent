@@ -35,6 +35,7 @@ class ConnectionBody(BaseModel):
     encrypt: bool | None = None
     trust_server_certificate: bool | None = None
     sslmode: str = Field(default="", max_length=16)
+    dev_sandbox: bool | None = None  # the dev code check may create a temporary schema here (development databases only)
 
     model_config = {"populate_by_name": True}
 

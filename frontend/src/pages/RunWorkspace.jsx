@@ -14,6 +14,7 @@ import Results from './run/Results.jsx'
 import AuditTrail from './run/AuditTrail.jsx'
 import NotCovered from './run/NotCovered.jsx'
 import Defects from './run/Defects.jsx'
+import DevCheck from './run/DevCheck.jsx'
 
 export const RunCtx = createContext(null)
 
@@ -22,9 +23,9 @@ export const useRun = () => useContext(RunCtx)
 // the straight flow (numbered, per validation mode) and two reference tabs
 const TABS = {
   JIRA: [['overview', 'Overview'], ['requirements', '1 · Requirements'], ['studio', '2 · SQL'], ['tests', '3 · Test cases'],
-    ['results', '4 · Results & report'], ['|'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']],
+    ['results', '4 · Results & report'], ['dev-check', 'Dev code check'], ['|'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']],
   STANDALONE: [['overview', 'Overview'], ['configure', '1 · Configure'], ['tests', '2 · Test cases'],
-    ['results', '3 · Results & report'], ['|'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']],
+    ['results', '3 · Results & report'], ['dev-check', 'Dev code check'], ['|'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']],
 }
 
 export default function RunWorkspace({ meta }) {
@@ -77,6 +78,7 @@ export default function RunWorkspace({ meta }) {
         <Route path="audit" element={<AuditTrail />} />
         <Route path="not-covered" element={<NotCovered />} />
         <Route path="defects" element={<Defects />} />
+        <Route path="dev-check" element={<DevCheck />} />
       </Routes>
     </RunCtx.Provider>
   )

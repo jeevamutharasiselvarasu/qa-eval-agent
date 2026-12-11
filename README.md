@@ -388,6 +388,66 @@ refused, PostgreSQL sessions are opened read-only and SQL Server connections ask
 
 ---
 
+## 4d. Check the developer's code (Dev code check tab)
+
+Before (or instead of waiting for) a load into the target, the agent can check the developer's code against the
+requirements. Open the run's **Dev code check** tab (the test pack must be built first).
+
+1. **Golden test pack.** **Generate the golden pack**: small source tables with at least one record for every test
+   case (boundary values, nulls, blanks, duplicates, unmatched records, records that fail the filter ...), and the
+   expected output, built from the requirements side only (the reference SQL, or the saved configuration in
+   standalone runs). The card shows how many test cases find their records in the pack. **For the developer**
+   downloads the source files without the expected output; **With expected output** includes it. Both include load
+   scripts (`load/sqlserver.sql`, `snowflake.sql`, `postgres.sql`, `mysql.sql`, `databricks.sql`): one run creates
+   schema `qa_pack` with the pack tables, blanks, nulls, dates and accents exactly as the agent uses them. You can
+   add or change rows in the source CSVs and upload the zip back (**Upload edited pack**).
+   **Pack strength** plants typical bugs in the reference (a function left out, another rounding, a sum taken as a
+   count, an INNER instead of a LEFT JOIN, a filter dropped ...) and counts how many change the output on the pack.
+   **Add records for the missed bugs** looks for generated records that catch them (other random values, values with
+   more decimals, duplicated rows) and adds them as a new pack version; a variation no record can catch probably makes
+   no difference for such data.
+2. **The developer's code or output**, either:
+   * **Run SQL / dbt code here**: read the code from a linked repository (branch, tag or commit), upload `.sql`
+     files or a `.zip` of the project, or paste SQL. Choose the dialect (SQL Server, Snowflake, PostgreSQL, MySQL,
+     Spark SQL, BigQuery, DuckDB), map each table the code reads to a pack table (suggested by name), choose the
+     output table, and run. The code runs in an in-memory database that holds only the pack: nothing touches a real
+     database, and file and network access are switched off. Supported: SELECT / CTEs / CREATE TABLE|VIEW / SELECT INTO
+     / temp tables / INSERT / UPDATE / DELETE / MERGE / TRUNCATE, procedure bodies without parameters, and dbt models
+     (`ref`, `source`, `config`, `var` with a default, `is_incremental()`; other macros: upload the files from
+     `dbt compile`). Variables, `EXEC` and dynamic SQL cannot run here: use the next option.
+     The engine here behaves like the developer's database where it differs: whole-number division (SQL Server,
+     PostgreSQL), `LEN` without trailing spaces and `+` joining text (SQL Server), text compared ignoring upper /
+     lower case (SQL Server and MySQL default collation; a switch turns it off for case-sensitive databases). What it
+     cannot copy (for example SQL Server ignoring trailing spaces in `=`) is listed with its line under *How ...
+     behaviour is handled here*. For exact behaviour choose **On a development database**: on a connection an admin
+     marked as a **Development sandbox** (Settings → Database connections), the agent creates a temporary schema,
+     loads the pack, runs the code there in its own dialect with every table name moved into that schema, reads the
+     output and drops the schema. Statements that could reach outside it (dynamic SQL, EXEC, file or server
+     functions) are refused before anything runs. Use a development database and a login that may only create a
+     schema there, never production.
+   * **Upload the pipeline's output** (any technology: PySpark, SSIS, ADF, stored procedures): the developer runs the
+     pipeline on the pack files and you upload its output file, or read it from a development database table.
+3. **Results.** Every test case is evaluated, and the whole output is compared record by record. Each failure shows
+   the expected value, the developer's value, the planted test record it comes from and, when the code ran here,
+   the file and line that builds the value (following temp tables and dbt models) next to how the reference computes
+   it. Tests that the expected output fails too are listed apart: the requirements leave those records open. A
+   difference in the output that no test case looks at is still a failure ("no test case covers it").
+4. **Triage (QA lead / approver).** **Review** a failure and decide: *Developer defect*, *Reference error* (correct
+   the SQL on the SQL step and generate the pack again) or *Requirement unclear* (opens a question on the
+   Requirements step). **Draft defects** creates drafts only for developer defects; they appear on the Defects tab
+   and are posted to Jira only after confirmation.
+5. **Re-test.** Run the fixed code (or upload the new output) again: the new round says what was fixed, what still
+   fails and what newly fails, and marks the defects fixed or reopened. The QA report gets a *Dev code check*
+   section.
+
+**Linked repositories:** an admin adds them on **Settings → Code repositories** (GitHub incl. Enterprise, Bitbucket
+Cloud, Azure DevOps) with a **read-only** token (GitHub: fine-grained, Contents: read; Bitbucket: Repositories: read;
+Azure DevOps: Code: read). The token is stored encrypted and never shown again; **Test** warns when the token could
+also write. Only `.sql` / `.yml` files are read, and each round records the commit it read. Client repositories need
+IT approval first.
+
+---
+
 ## 5. Configuration (optional)
 
 Settings come from a **`.env` file in the project root** (the `s2t-qa-agent` folder), which the backend reads at start-up.
@@ -439,7 +499,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 431 passed (432 with a PostgreSQL test server)
+.\.venv\Scripts\python -m pytest -q                      :: everything: 452 passed (454 with a PostgreSQL test server)
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -451,7 +511,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 86 passed
+npm test              :: 92 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```
