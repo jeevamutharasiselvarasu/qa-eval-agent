@@ -45,7 +45,7 @@ describe('Requirements', () => {
     setup()
     expect(await screen.findByText('1 item(s) need your input before the SQL can be generated.')).toBeInTheDocument()
     expect(screen.getAllByText('NET_AMOUNT').length).toBeGreaterThan(0)
-    expect(screen.getByText('Step 1 of 4')).toBeInTheDocument()
+    expect(screen.getByText('Complete the requirements')).toBeInTheDocument()
   })
 
   it('editing a rule sends the expression and the answers to its questions', async () => {

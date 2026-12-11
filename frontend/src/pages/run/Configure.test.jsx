@@ -46,7 +46,7 @@ describe('Configure (standalone)', () => {
     expect(await screen.findByText(/nothing is used until you save it/)).toBeInTheDocument()
     expect(screen.getByText(/Suggested key CUST_ID/)).toBeInTheDocument()
     expect(await screen.findByText('Matched (renamed)', { selector: '.badge' })).toBeInTheDocument()
-    expect(screen.getByText('Step 1 of 3')).toBeInTheDocument()
+    expect(screen.getByText('Configure the validation')).toBeInTheDocument()
     await waitFor(() => expect(api.post).toHaveBeenCalledWith('/runs/RUN-1/standalone/schema', expect.objectContaining({ sources: ['customers'] })))
   })
 

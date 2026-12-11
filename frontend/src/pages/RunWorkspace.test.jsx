@@ -1,0 +1,49 @@
+import { render, screen, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { describe, expect, it, vi } from 'vitest'
+import { api } from '../api.js'
+import RunWorkspace from './RunWorkspace.jsx'
+import { ToastProvider } from '../components/ui.jsx'
+import { baseRun } from '../test/render.jsx'
+
+vi.mock('../api.js', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }))
+
+function open(path, run = baseRun()) {
+  api.get.mockImplementation((p) => p === `/runs/${run.id}` ? Promise.resolve(run) : new Promise(() => {}))
+  return render(
+    <MemoryRouter initialEntries={[`/runs/${run.id}/${path}`]}>
+      <ToastProvider><Routes><Route path="/runs/:runId/*" element={<RunWorkspace meta={{ role: 'admin' }} />} /></Routes></ToastProvider>
+    </MemoryRouter>)
+}
+
+describe('Run bar (option C)', () => {
+  it('the hub has no bar; a step page shows Run hub, where you are, Back and Next', async () => {
+    const { unmount } = open('overview')
+    await screen.findByText('Steps')
+    expect(screen.queryByRole('link', { name: /Run hub/ })).not.toBeInTheDocument()
+    unmount()
+    open('studio')
+    const bar = (await screen.findByRole('link', { name: /Run hub/ })).closest('.runbar')
+    expect(within(bar).getByRole('link', { name: /Run hub/ })).toHaveAttribute('href', '/runs/RUN-1/overview')
+    expect(within(bar).getByText('Step 2 of 4')).toBeInTheDocument()
+    expect(within(bar).getByRole('link', { name: /Requirements/ })).toHaveAttribute('href', '/runs/RUN-1/requirements')
+    expect(within(bar).getByRole('link', { name: /Next: Test cases/ })).toHaveAttribute('href', '/runs/RUN-1/tests')
+  })
+
+  it('blocks Next until the step is done and says what is missing', async () => {
+    open('studio', baseRun({ approvals: { TRANSFORMATION: { status: 'PENDING' } } }))
+    const next = await screen.findByText('Next: Test cases')
+    expect(next).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByText('Approve the SQL to continue')).toBeInTheDocument()
+  })
+
+  it('a tool page says which tool it is and offers the Go to menu', async () => {
+    open('audit')
+    const bar = (await screen.findByRole('link', { name: /Run hub/ })).closest('.runbar')
+    expect(within(bar).getByText('Audit', { selector: 'b' })).toBeInTheDocument()
+    expect(within(bar).queryByText(/^Next:/)).not.toBeInTheDocument()
+    const go = within(bar).getByLabelText('Go to')
+    expect(go).toHaveValue('audit')
+    expect([...go.options].map(o => o.value)).toEqual(['overview', 'requirements', 'studio', 'tests', 'results', 'dev-check', 'defects', 'not-covered', 'profiling', 'audit'])
+  })
+})

@@ -122,8 +122,10 @@ Run `npm run build` again after you change any frontend code.
    Upload `sample_data/customers.csv` and `sample_data/transactions.csv` as sources and
    `sample_data/customer_master_target.csv` as the target, then click **Create run**. The run opens on step 1.
 
-The run is a straight flow of four numbered steps. Each step has a **Next** button that turns on once the step is
-done. You only go back to change something. The **Data files** and **Audit** tabs are for reference.
+Every run has a **Run hub**: one card per step (with its state, and the next step highlighted with its button) and
+one card per tool (Dev code check, Defects, Not covered data, Data files, Audit) with its counts. Inside a page, the
+slim bar at the top shows **← Run hub**, where you are (*Step 2 of 4 · SQL*), **Back** and **Next** (Next turns on
+once the step is done) and a **Go to** menu to jump to any other step or tool.
 
 **Step 1 · Requirements.** This tab lists every **target column**: which source column(s) it comes from
    and the rule that builds it. It also shows the **table rules** (business key, join, row filter, value when a record
@@ -531,7 +533,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 96 passed
+npm test              :: 98 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

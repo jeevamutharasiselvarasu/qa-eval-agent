@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect } from 'react'
-import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
-import { Check, ChevronRight } from 'lucide-react'
+import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
+import { ArrowLeft, ArrowRight, Check, ChevronRight } from 'lucide-react'
 import { api } from '../api.js'
-import { Alert, Badge, Loading, ModeBadge, PageHeader, StatePill, fmtDate, useLoad } from '../components/ui.jsx'
+import { Alert, Loading, ModeBadge, PageHeader, StatePill, fmtDate, useLoad } from '../components/ui.jsx'
 import { flowFor, isStandalone, stepState } from './run/flow.js'
 import Configure from './run/Configure.jsx'
 import Overview from './run/Overview.jsx'
@@ -21,74 +21,38 @@ export const RunCtx = createContext(null)
 export const useRun = () => useContext(RunCtx)
 
 // the tools next to the straight flow (the steps come from flow.js)
-const TOOLS = [['dev-check', 'Dev code check'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']]
+export const TOOLS = [['dev-check', 'Dev code check'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']]
 
-/** One line under each step: where it stands. */
-function stepStatus(run, key, done) {
-  const c = run.counts || {}
-  const st = run.standalone || {}
-  const v = run.transformation_version
-  const ex = run.last_execution
-  switch (key) {
-    case 'requirements':
-      return done ? 'All clear' : c.open_items ? `${c.open_items} item(s) need your input` : 'Waiting for the SQL'
-    case 'configure':
-      return done ? 'Saved' : st.configured ? 'Save it again' : 'To do'
-    case 'studio':
-      return !v ? 'Not generated yet' : run.approvals?.TRANSFORMATION?.status === 'APPROVED' ? `v${v.version} approved` : `v${v.version} to approve`
-    case 'tests':
-      return c.test_cases ? `${c.test_cases} test cases${c.executions ? ' · run' : ''}` : 'Not built yet'
-    case 'results':
-      return !ex ? 'Not run yet' : ['QUEUED', 'RUNNING'].includes(ex.status) ? 'Running…' : `${ex.PASS} pass · ${ex.FAIL + ex.ERROR} fail`
-    default:
-      return ''
-  }
-}
-
-/** Count shown next to a tool: red when it needs attention. */
-function toolCount(run, key) {
-  const c = run.counts || {}
-  if (key === 'dev-check' && run.dev_check) return run.dev_check.status === 'FAILED' ? ['!', 'bad', 'The last round could not run'] : run.dev_check.failed ? [run.dev_check.failed, 'bad', 'Failures in the last round'] : ['✓', 'ok', 'No failure in the last round']
-  if (key === 'defects' && c.defects_open) return [c.defects_open, 'bad', 'Open defects']
-  if (key === 'profiling' && (c.sources || c.targets)) return [(c.sources || 0) + (c.targets || 0), '', 'Files']
-  return null
-}
-
-function RunNav({ run, runId, flow, done, current }) {
+/** Slim bar on every page of a run except the hub: back to the hub, where you are, Back / Next between steps,
+ *  and a "Go to" menu to jump straight to any other step or tool. */
+function RunBar({ runId, flow, done, current }) {
   const nav = useNavigate()
-  const all = [['overview', 'Overview'], ...flow.map(f => [f.key, `Step ${f.n} of ${flow.length} · ${f.label}`]), ...TOOLS]
+  const i = flow.findIndex(s => s.key === current)
+  const step = flow[i], prev = step && flow[i - 1], next = step && flow[i + 1]
+  const tool = TOOLS.find(([k]) => k === current)
+  const st = step && done[step.key]
+  const all = [['overview', 'Run hub'], ...flow.map(f => [f.key, `Step ${f.n} · ${f.label}`]), ...TOOLS]
   return (
-    <>
-      <nav className="run-rail" aria-label="Run">
-        <NavLink to={`/runs/${runId}/overview`} className="rail-link">Overview</NavLink>
-        <div className="rail-h">Steps</div>
-        <ol className="rail-steps">
-          {flow.map(f => {
-            const ok = !!done[f.key]?.done
-            return (
-              <li key={f.key}>
-                <NavLink to={`/runs/${runId}/${f.key}`} className={`rail-step ${ok ? 'done' : ''}`}>
-                  <span className="rail-n" aria-hidden="true">{ok ? <Check size={12} strokeWidth={3} /> : f.n}</span>
-                  <span className="rail-l"><b>{f.label}</b><small>{stepStatus(run, f.key, ok)}</small></span>
-                  {f.key === 'requirements' && run.counts.open_items > 0 && <Badge s="OPEN" title="Items that need your input">{run.counts.open_items}</Badge>}
-                  {f.key === 'studio' && ['PENDING', 'STALE'].includes(run.approvals?.TRANSFORMATION?.status) && !!run.transformation_version && <Badge s="PENDING" title="Waiting for approval">To approve</Badge>}
-                </NavLink>
-              </li>)
-          })}
-        </ol>
-        <div className="rail-h">Tools</div>
-        {TOOLS.map(([k, l]) => {
-          const n = toolCount(run, k)
-          return <NavLink key={k} to={`/runs/${runId}/${k}`} className="rail-link">{l}{n && <span className={`rail-count ${n[1]}`} title={n[2]}>{n[0]}</span>}</NavLink>
-        })}
-      </nav>
-      <label className="run-picker field">
+    <div className="runbar">
+      <Link className="runbar-hub" to={`/runs/${runId}/overview`}><ArrowLeft size={14} />Run hub</Link>
+      <span className="runbar-where">
+        {step ? <><span className="muted">Step {step.n} of {flow.length}</span><span className="runbar-dot" aria-hidden="true">·</span><b>{step.label}</b>{st?.done && <Check size={13} strokeWidth={3} color="var(--pass)" aria-label="done" />}</>
+          : <><span className="muted">Tool</span><span className="runbar-dot" aria-hidden="true">·</span><b>{tool ? tool[1] : current}</b></>}
+      </span>
+      <span className="grow" />
+      {prev && <Link className="btn ghost sm" to={`/runs/${runId}/${prev.key}`} title="Only needed if you want to change something"><ArrowLeft size={13} />{prev.label}</Link>}
+      {next && (st?.done
+        ? <Link className="btn primary sm" to={`/runs/${runId}/${next.key}`}>Next: {next.label}<ArrowRight size={13} /></Link>
+        : <span className="btn primary sm" aria-disabled="true" title={st?.todo}>Next: {next.label}<ArrowRight size={13} /></span>)}
+      <label className="runbar-go">
         <span className="sr-only">Go to</span>
-        <select value={current} onChange={e => nav(`/runs/${runId}/${e.target.value}`)} aria-label="Go to">
+        <select value={all.some(([k]) => k === current) ? current : ''} onChange={e => nav(`/runs/${runId}/${e.target.value}`)} aria-label="Go to">
+          {!all.some(([k]) => k === current) && <option value="">Go to…</option>}
           {all.map(([k, l]) => <option key={k} value={k}>{l}{done[k]?.done ? ' ✓' : ''}</option>)}
         </select>
       </label>
-    </>
+      {next && !st?.done && st?.todo && <div className="runbar-hint tiny muted">{st.todo}</div>}
+    </div>
   )
 }
 
@@ -116,9 +80,8 @@ export default function RunWorkspace({ meta }) {
           <span className="mono">{run.id}</span>
           {run.project !== 'default' && <><span className="sep" /><span>Project {run.project}</span></>}
         </>} />
-      <div className={`run-layout ${current === 'overview' ? 'is-hub' : ''}`}>
-        <RunNav run={run} runId={runId} flow={flow} done={done} current={current} />
-        <div className="run-main">
+      {current !== 'overview' && <RunBar runId={runId} flow={flow} done={done} current={current} />}
+      <div className="run-main">
       <Routes>
         <Route index element={<Navigate to="overview" replace />} />
         <Route path="configure" element={sa ? <Configure /> : <Navigate to="../requirements" replace />} />
@@ -138,7 +101,6 @@ export default function RunWorkspace({ meta }) {
         <Route path="defects" element={<Defects />} />
         <Route path="dev-check" element={<DevCheck />} />
       </Routes>
-        </div>
       </div>
     </RunCtx.Provider>
   )

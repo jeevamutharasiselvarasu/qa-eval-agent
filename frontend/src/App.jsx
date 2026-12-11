@@ -1,4 +1,4 @@
-import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
+import { NavLink, Route, Routes } from 'react-router-dom'
 import { LayoutDashboard, PlusCircle, History, Settings as SettingsIcon } from 'lucide-react'
 import { Avatar, ToastProvider, useLoad } from './components/ui.jsx'
 import { api } from './api.js'
@@ -10,10 +10,9 @@ import Settings from './pages/Settings.jsx'
 
 export default function App() {
   const [meta, reloadMeta] = useLoad(() => api.get('/meta'), [])
-  const inRun = /^\/runs\/(?!new\b)[^/]+/.test(useLocation().pathname) // a run has its own navigation: the sidebar shrinks to icons
   return (
     <ToastProvider>
-      <div className={`shell ${inRun ? 'compact' : ''}`}>
+      <div className="shell">
         <aside className="sidebar">
           <div className="brand">
             <Logo />
