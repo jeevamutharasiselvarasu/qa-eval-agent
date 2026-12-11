@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jira run layouts</title>
+<style>
+:root{--bg:#f5f6fa;--s:#fff;--s2:#f9fafc;--b:#e4e7ef;--t:#1b2232;--t2:#4b5468;--m:#7a8296;--a:#3f51d8;--as:#eef0fe;--ai:#2a38a8;--p:#137a3e;--pb:#e6f5ec;--f:#b42318;--fb:#fdecea;--w:#9a5b05;--wb:#fff3dd}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 Inter,system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--t)}
+.wrap{max-width:1180px;margin:0 auto;padding:28px 16px 60px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:18px;margin:36px 0 4px}.lead{color:var(--t2);margin:0 0 14px;max-width:820px}
+.frame{background:var(--bg);border:1px solid var(--b);border-radius:14px;overflow:hidden;box-shadow:0 8px 30px rgba(20,28,50,.08)}
+.chrome{display:flex;gap:6px;padding:8px 12px;background:#eceef4;border-bottom:1px solid var(--b)}.chrome i{width:10px;height:10px;border-radius:50%;background:#cfd4df}
+.app{display:flex;min-height:520px}
+.gside{width:200px;background:var(--s);border-right:1px solid var(--b);padding:16px 12px;font-size:13px;flex:none}
+.gside.mini{width:56px;padding:16px 8px}.gside .logo{display:flex;gap:8px;align-items:center;font-weight:700;margin-bottom:18px}
+.lg{width:28px;height:28px;border-radius:8px;background:var(--a);flex:none}.gside .it{padding:7px 8px;border-radius:7px;color:var(--t2);display:flex;gap:8px;align-items:center}
+.gside .ic{width:16px;height:16px;border-radius:4px;background:#d9dcea;flex:none}
+.main{flex:1;min-width:0;padding:16px 20px}
+.crumb{font-size:12px;color:var(--m)}.title{font-size:19px;font-weight:700;margin:2px 0 6px}
+.meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;color:var(--m)}
+.pill{padding:2px 9px;border-radius:99px;font-size:11.5px;font-weight:600;background:var(--as);color:var(--ai)}.pill.g{background:var(--pb);color:var(--p)}.pill.o{background:var(--wb);color:var(--w)}.pill.r{background:var(--fb);color:var(--f)}
+.card{background:var(--s);border:1px solid var(--b);border-radius:10px;padding:12px 14px;margin-top:12px}
+.ph{height:10px;border-radius:5px;background:#e8eaf1;margin:8px 0}.ph.s{width:40%}.ph.m{width:70%}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:8px;border:1px solid var(--b);background:var(--s);font-size:12.5px;font-weight:600}
+.btn.p{background:var(--a);color:#fff;border-color:var(--a)}
+.tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--m);margin:12px 0 6px}
+.note{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.note div{background:var(--s);border:1px solid var(--b);border-radius:10px;padding:10px 12px;font-size:13px}
+.note b{display:block;margin-bottom:2px}
+.good{color:var(--p)}.bad{color:var(--f)}
+/* current */
+.tabs{display:flex;gap:18px;border-bottom:1px solid var(--b);margin-top:12px;font-size:13px;white-space:nowrap;overflow:hidden;position:relative}
+.tabs span{padding:8px 0;color:var(--t2)}.tabs .on{color:var(--a);border-bottom:2px solid var(--a);font-weight:600}
+.tabs:after{content:"";position:absolute;right:0;top:0;bottom:0;width:60px;background:linear-gradient(90deg,transparent,var(--bg))}
+/* A */
+.rail{width:230px;flex:none;border-right:1px solid var(--b);background:var(--s2);padding:14px 10px;font-size:13px}
+.rail .h{font-size:11px;font-weight:700;color:var(--m);text-transform:uppercase;letter-spacing:.05em;margin:12px 8px 6px}
+.st{display:flex;gap:10px;align-items:flex-start;padding:8px;border-radius:8px;position:relative}
+.st.on{background:var(--as)}.st .n{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;font-weight:700;border:2px solid #cfd4df;color:var(--m);flex:none;background:var(--s)}
+.st.done .n{background:var(--p);border-color:var(--p);color:#fff}.st.on .n{border-color:var(--a);color:var(--a)}
+.st .l b{display:block;font-size:13px}.st .l small{color:var(--m);font-size:11.5px}
+.st:not(:last-child):before{content:"";position:absolute;left:18px;top:32px;bottom:-6px;width:2px;background:#e1e4ec}
+.tool{display:flex;justify-content:space-between;padding:6px 8px;border-radius:7px;color:var(--t2)}
+.cnt{font-size:11px;font-weight:700;padding:0 7px;border-radius:99px;background:var(--fb);color:var(--f)}.cnt.n{background:#eef0f4;color:var(--t2)}
+/* B */
+.stepper{display:flex;align-items:center;gap:0;margin-top:12px;background:var(--s);border:1px solid var(--b);border-radius:10px;padding:10px 14px}
+.sp{display:flex;align-items:center;gap:8px;flex:1;min-width:0}.sp .n{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;border:2px solid #cfd4df;color:var(--m);background:var(--s);flex:none}
+.sp.done .n{background:var(--p);border-color:var(--p);color:#fff}.sp.on .n{border-color:var(--a);color:var(--a)}
+.sp .l{font-size:12.5px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sp .l small{display:block;color:var(--m);font-size:11px}
+.sp .bar{flex:1;height:2px;background:#e1e4ec;margin:0 10px;min-width:12px}.sp.done .bar{background:var(--p)}
+.sub{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.sub span{font-size:12.5px;padding:5px 10px;border-radius:7px;border:1px solid var(--b);background:var(--s);color:var(--t2);display:inline-flex;gap:6px;align-items:center}
+.sub .lbl{border:none;background:none;color:var(--m);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding-left:0}
+/* C */
+.hub{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.hc{background:var(--s);border:1px solid var(--b);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.hc .top{display:flex;justify-content:space-between;align-items:center}.hc b{font-size:14px}.hc p{margin:0;font-size:12.5px;color:var(--t2)}
+.hc .k{font-size:11px;color:var(--m);font-weight:700;text-transform:uppercase}
+.hc.next{border:2px solid var(--a)}
+.sec{grid-column:1/-1;font-size:11px;font-weight:700;color:var(--m);text-transform:uppercase;letter-spacing:.05em;margin-top:4px}
+/* phone */
+.phones{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px}
+.phone{width:250px;border:1px solid var(--b);border-radius:22px;background:var(--bg);padding:12px;box-shadow:0 6px 20px rgba(20,28,50,.08)}
+.dd{background:var(--s);border:1px solid var(--b);border-radius:9px;padding:8px 10px;font-size:12.5px;display:flex;justify-content:space-between}
+.rec{border:2px solid var(--a);border-radius:16px;padding:2px}
+.badge-rec{display:inline-block;background:var(--a);color:#fff;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;margin-left:8px;vertical-align:middle}
+@media (max-width:860px){.note,.hub{grid-template-columns:1fr}.gside{display:none}.rail{width:180px}}
+</style></head><body><div class="wrap">
+
+<h1>Jira run: three layout options</h1>
+<p class="lead">Today a Jira run shows 10 tabs in one line (Overview, 4 steps, Dev code check, Defects, Not covered data, Data files, Audit). At laptop width the last ones are cut off, steps and tools look alike, and nothing shows what needs attention. Each option below separates <b>the 4-step flow</b> from <b>the tools</b> and shows status at a glance.</p>
+
+<h2>Today</h2>
+<div class="frame"><div class="chrome"><i></i><i></i><i></i></div><div class="app" style="min-height:250px">
+<div class="gside"><div class="logo"><span class="lg"></span>S2T QA Agent</div><div class="it"><span class="ic"></span>Dashboard</div><div class="it"><span class="ic"></span>New QA run</div><div class="it"><span class="ic"></span>Run history</div><div class="it"><span class="ic"></span>Settings</div></div>
+<div class="main"><div class="crumb">Run history › DATA-1234</div><div class="title">Customer master validation</div>
+<div class="meta"><span class="pill">Test cases ready</span><span class="pill">Jira-driven</span>Jira DATA-1234 · Created by dev.user</div>
+<div class="tabs"><span>Overview</span><span class="on">✓ 1 · Requirements</span><span>✓ 2 · SQL</span><span>3 · Test cases</span><span>4 · Results &amp; report</span><span>Dev code check</span><span>Defects</span><span>Not covered data</span><span>Data files</span><span>Audit</span></div>
+<div class="card"><div class="ph s"></div><div class="ph m"></div></div></div></div></div>
+<div class="note"><div><b class="bad">Cut off</b>Defects, Not covered data, Data files and Audit fall off the edge below about 1200 px.</div><div><b class="bad">All look the same</b>The 4 steps and the 6 tools sit in one row with the same style.</div><div><b class="bad">No signals</b>Open questions, failures and defects are not visible until you open each tab.</div></div>
+
+<h2>Option A · Step rail on the left <span class="badge-rec">Recommended</span></h2>
+<p class="lead">A vertical list inside the run: the 4 steps with their state and a one-line status, then the tools with counts. The app's own sidebar shrinks to icons on run pages so the content keeps its width. On a phone the rail becomes a "Step 2 of 4 ▾" menu.</p>
+<div class="rec"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><div class="app">
+<div class="gside mini"><span class="lg" style="display:block;margin:0 auto 18px"></span><div class="it" style="justify-content:center"><span class="ic"></span></div><div class="it" style="justify-content:center"><span class="ic"></span></div><div class="it" style="justify-content:center"><span class="ic"></span></div><div class="it" style="justify-content:center"><span class="ic"></span></div></div>
+<div class="rail">
+ <div style="padding:2px 8px 8px"><div class="crumb">Run history › DATA-1234</div><b>Customer master validation</b><div class="meta" style="margin-top:4px"><span class="pill">Jira-driven</span></div></div>
+ <div class="tool" style="color:var(--t)"><span>Overview</span></div>
+ <div class="h">Steps</div>
+ <div class="st done"><span class="n">✓</span><span class="l"><b>Requirements</b><small>All clear · 7 rules</small></span></div>
+ <div class="st done"><span class="n">✓</span><span class="l"><b>SQL</b><small>v1 approved</small></span></div>
+ <div class="st on"><span class="n">3</span><span class="l"><b>Test cases</b><small>56 ready · approve the pack</small></span></div>
+ <div class="st"><span class="n">4</span><span class="l"><b>Results &amp; report</b><small>Not run yet</small></span></div>
+ <div class="h">Tools</div>
+ <div class="tool"><span>Dev code check</span><span class="cnt">3</span></div>
+ <div class="tool"><span>Defects</span><span class="cnt">9</span></div>
+ <div class="tool"><span>Not covered data</span><span class="cnt n">12</span></div>
+ <div class="tool"><span>Data files</span><span class="cnt n">3</span></div>
+ <div class="tool"><span>Audit</span></div>
+</div>
+<div class="main"><div style="display:flex;justify-content:space-between;align-items:center"><div><div class="crumb">Step 3 of 4</div><div class="title" style="margin:0">Test cases</div></div><span class="btn p">Approve and run →</span></div>
+<div class="card"><div class="ph s"></div><div class="ph m"></div><div class="ph"></div></div><div class="card"><div class="ph s"></div><div class="ph m"></div><div class="ph"></div><div class="ph m"></div></div></div>
+</div></div></div>
+<div class="note"><div><b class="good">Nothing hidden</b>All 10 entries fit at any width; the list grows down, not sideways.</div><div><b class="good">Status at a glance</b>Each step says where it stands; tools show counts (failures, defects, gaps).</div><div><b>Trade-off</b>Takes about 230 px on the left; the main sidebar collapses to icons to give it back.</div></div>
+
+<h2>Option B · Stepper on top, tools in a second row</h2>
+<p class="lead">A progress bar for the 4 steps under the run title, and a smaller second row for the tools. It is closest to today, so it needs the least getting used to.</p>
+<div class="frame"><div class="chrome"><i></i><i></i><i></i></div><div class="app">
+<div class="gside"><div class="logo"><span class="lg"></span>S2T QA Agent</div><div class="it"><span class="ic"></span>Dashboard</div><div class="it"><span class="ic"></span>New QA run</div><div class="it"><span class="ic"></span>Run history</div><div class="it"><span class="ic"></span>Settings</div></div>
+<div class="main"><div class="crumb">Run history › DATA-1234</div><div class="title">Customer master validation</div>
+<div class="meta"><span class="pill">Jira-driven</span>Jira DATA-1234 · Created by dev.user · <a style="color:var(--a)">Overview</a></div>
+<div class="stepper">
+ <div class="sp done"><span class="n">✓</span><span class="l">Requirements<small>All clear</small></span><span class="bar"></span></div>
+ <div class="sp done"><span class="n">✓</span><span class="l">SQL<small>v1 approved</small></span><span class="bar"></span></div>
+ <div class="sp on"><span class="n">3</span><span class="l">Test cases<small>Approve the pack</small></span><span class="bar"></span></div>
+ <div class="sp" style="flex:none"><span class="n">4</span><span class="l">Results<small>Not run</small></span></div>
+</div>
+<div class="sub"><span class="lbl">Tools</span><span>Dev code check <span class="cnt">3</span></span><span>Defects <span class="cnt">9</span></span><span>Not covered data <span class="cnt n">12</span></span><span>Data files</span><span>Audit</span></div>
+<div class="card"><div class="ph s"></div><div class="ph m"></div><div class="ph"></div></div></div></div></div>
+<div class="note"><div><b class="good">Familiar</b>Keeps the top-to-bottom reading of today; no space lost on the left.</div><div><b class="good">Clear flow</b>The bar shows progress through the 4 steps.</div><div><b>Trade-off</b>Takes two rows at the top of every page; the tool row wraps on narrow screens.</div></div>
+
+<h2>Option C · Run hub with cards</h2>
+<p class="lead">The run opens on a hub: one card per step and per tool, each with its state and the next action, the next step highlighted. Inside a page, a slim bar shows "← Run hub · Step 3 of 4 · Next: Results".</p>
+<div class="frame"><div class="chrome"><i></i><i></i><i></i></div><div class="app">
+<div class="gside"><div class="logo"><span class="lg"></span>S2T QA Agent</div><div class="it"><span class="ic"></span>Dashboard</div><div class="it"><span class="ic"></span>New QA run</div><div class="it"><span class="ic"></span>Run history</div><div class="it"><span class="ic"></span>Settings</div></div>
+<div class="main"><div class="crumb">Run history › DATA-1234</div><div class="title">Customer master validation</div>
+<div class="hub">
+ <div class="sec">Steps</div>
+ <div class="hc"><div class="top"><span class="k">Step 1</span><span class="pill g">Done</span></div><b>Requirements</b><p>All clear · 7 rules from Jira and attachments</p></div>
+ <div class="hc"><div class="top"><span class="k">Step 2</span><span class="pill g">Approved</span></div><b>SQL</b><p>v1 generated from the requirements</p></div>
+ <div class="hc next"><div class="top"><span class="k">Step 3 · next</span><span class="pill o">To do</span></div><b>Test cases</b><p>56 ready</p><span class="btn p" style="align-self:flex-start">Approve and run</span></div>
+ <div class="hc"><div class="top"><span class="k">Step 4</span><span class="pill">Not run</span></div><b>Results &amp; report</b><p>Runs after step 3</p></div>
+ <div class="sec">Tools</div>
+ <div class="hc"><div class="top"><b>Dev code check</b><span class="pill r">3 failures</span></div><p>Round 1 · golden pack v2</p></div>
+ <div class="hc"><div class="top"><b>Defects</b><span class="pill r">9 open</span></div><p>2 posted to Jira</p></div>
+ <div class="hc"><div class="top"><b>Not covered data</b><span class="pill o">12</span></div><p>Synthetic data available</p></div>
+ <div class="hc"><div class="top"><b>Data files</b></div><p>2 sources · 1 target</p></div>
+ <div class="hc"><div class="top"><b>Audit</b></div><p>146 events</p></div>
+</div></div></div></div>
+<div class="note"><div><b class="good">Best overview</b>Everything that needs attention is on one screen, with the next action.</div><div><b class="good">Guides new users</b>The highlighted card says what to do next.</div><div><b>Trade-off</b>One extra click to move between pages (via the hub or the slim bar).</div></div>
+
+<h2>On a phone (all options)</h2>
+<div class="phones">
+ <div class="phone"><div class="crumb">DATA-1234</div><b style="font-size:13px">Customer master validation</b><div class="dd" style="margin-top:8px"><span><b>Step 3 of 4</b> · Test cases</span><span>▾</span></div><div class="card" style="padding:8px"><div class="ph s"></div><div class="ph m"></div><div class="ph"></div></div><div class="tag">A and B: steps and tools in one menu</div></div>
+ <div class="phone"><div class="crumb">DATA-1234</div><b style="font-size:13px">Customer master validation</b><div class="hc next" style="margin-top:8px"><span class="k">Step 3 · next</span><b>Test cases</b><span class="btn p" style="align-self:flex-start">Approve and run</span></div><div class="hc" style="margin-top:8px"><b>Defects</b><span class="pill r" style="align-self:flex-start">9 open</span></div><div class="tag">C: cards stack</div></div>
+</div>
+
+<p class="lead" style="margin-top:28px">My recommendation is <b>Option A</b>: it fixes the cut-off tabs for good, separates the flow from the tools, and shows status and counts without extra clicks. Options can also be combined, e.g. A's rail with C's hub as the Overview page.</p>
+</div></body></html>

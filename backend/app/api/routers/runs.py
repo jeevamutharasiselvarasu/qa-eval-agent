@@ -10,9 +10,13 @@ from sqlalchemy import func, select
 
 from ...core.common import audit
 from ...models import (
+    AuditLog,
     ColumnMapping,
     Dataset,
+    Defect,
+    DevCheck,
     Execution,
+    GoldenPack,
     QARun,
     Report,
     Requirement,
@@ -108,7 +112,28 @@ def get_run_detail(run_id: str, db: DB, p: Viewer):
                 "test_cases": c(TestCase, TestCase.run_id == run.id),
                 "executions": c(Execution, Execution.run_id == run.id),
                 "reports": c(Report, Report.run_id == run.id),
+                "defects_open": c(Defect, Defect.run_id == run.id, Defect.status.in_(("DRAFT", "POSTED", "REOPENED"))),
+                "defects_posted": c(Defect, Defect.run_id == run.id, Defect.jira_key.is_not(None)),
+                "audit_events": c(AuditLog, AuditLog.run_id == run.id),
             },
+            # what the run's navigation shows next to each step and tool
+            "last_execution": (
+                lambda e: e and {"id": e.id, "status": e.status, **{k: (e.summary or {}).get(k, 0) for k in ("PASS", "FAIL", "ERROR")}}
+            )(db.scalars(select(Execution).where(Execution.run_id == run.id).order_by(Execution.created_at.desc())).first()),
+            "dev_check": (
+                lambda d: (
+                    d
+                    and {
+                        "round": d.round,
+                        "pack_version": d.pack_version,
+                        "status": d.status,
+                        "failed": (d.summary or {}).get("FAIL", 0) + (d.summary or {}).get("ERROR", 0),
+                    }
+                )
+            )(db.scalars(select(DevCheck).where(DevCheck.run_id == run.id).order_by(DevCheck.round.desc())).first()),
+            "golden_pack": (lambda g: g and {"version": g.version, "origin": g.origin})(
+                db.scalars(select(GoldenPack).where(GoldenPack.run_id == run.id).order_by(GoldenPack.version.desc())).first()
+            ),
             "transformation_version": (lambda v: v and {"id": v.id, "version": v.version, "mode": v.mode, "origin": v.origin})(
                 approval_svc.current_version(db, run.id)
             ),

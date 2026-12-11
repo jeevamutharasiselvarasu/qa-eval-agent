@@ -1,4 +1,4 @@
-import { NavLink, Route, Routes } from 'react-router-dom'
+import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { LayoutDashboard, PlusCircle, History, Settings as SettingsIcon } from 'lucide-react'
 import { Avatar, ToastProvider, useLoad } from './components/ui.jsx'
 import { api } from './api.js'
@@ -10,19 +10,20 @@ import Settings from './pages/Settings.jsx'
 
 export default function App() {
   const [meta, reloadMeta] = useLoad(() => api.get('/meta'), [])
+  const inRun = /^\/runs\/(?!new\b)[^/]+/.test(useLocation().pathname) // a run has its own navigation: the sidebar shrinks to icons
   return (
     <ToastProvider>
-      <div className="shell">
+      <div className={`shell ${inRun ? 'compact' : ''}`}>
         <aside className="sidebar">
           <div className="brand">
             <Logo />
             <div><div className="brand-name">S2T QA Agent</div><div className="brand-sub">Source-to-target validation</div></div>
           </div>
           <nav className="nav col gap-s" style={{ gap: 2 }}>
-            <NavLink to="/" end><LayoutDashboard size={16} />Dashboard</NavLink>
-            <NavLink to="/runs/new"><PlusCircle size={16} />New QA run</NavLink>
-            <NavLink to="/runs" end><History size={16} />Run history</NavLink>
-            <NavLink to="/settings"><SettingsIcon size={16} />Settings</NavLink>
+            <NavLink to="/" end title="Dashboard"><LayoutDashboard size={16} /><span>Dashboard</span></NavLink>
+            <NavLink to="/runs/new" title="New QA run"><PlusCircle size={16} /><span>New QA run</span></NavLink>
+            <NavLink to="/runs" end title="Run history"><History size={16} /><span>Run history</span></NavLink>
+            <NavLink to="/settings" title="Settings"><SettingsIcon size={16} /><span>Settings</span></NavLink>
           </nav>
           {meta && <div className="sidebar-foot">
             <dl className="env">
