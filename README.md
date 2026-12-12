@@ -168,8 +168,10 @@ once the step is done) and a **Go to** menu to jump to any other step or tool.
    must be up to date. Approving the SQL and the test pack (**Approve test pack**, approvers only) is an optional
    sign-off, and the report states whether it was given. A rebuilt pack keeps your choice.
 
-**Step 4 · Results & report.** Only the selected tests run, and the report covers exactly those tests, stating
-"N of M test cases run". Download it as Excel, HTML, JSON or Power BI. The HTML report opens with a verdict, key
+**Step 4 · Results.** Only the selected tests run. The results table lists the tests that need a look (failed,
+errors, blocked) first; switch to **All tests** to see every test. Re-test, coverage and the scheduled run are below.
+
+**Step 5 · Report.** The report covers exactly the tests that ran, stating "N of M test cases run". Download it as Excel, HTML, JSON or Power BI. The HTML report opens with a verdict, key
 figures and a contents list; use its **Print / save as PDF** button for a PDF. The Excel workbook has a summary sheet
 and one formatted table per section. The approval history is on the **Audit** tab.
 
@@ -209,7 +211,7 @@ files into a new run to run those tests.
 4. **Step 2 · Test cases.** File, schema, record, column, data-quality, rule and statistics test cases, each
    positive or negative, with preconditions, steps, expected result and a measurable acceptance criterion (click a
    test to see them). Click **Run selected and create report**.
-5. **Step 3 · Results & report.** The sample target has deliberate errors and all are found: C009 missing, C011
+5. **Step 3 · Results** (and **Step 4 · Report**). The sample target has deliberate errors and all are found: C009 missing, C011
    added twice (an additional record and a duplicate key), C003 credit limit 0 instead of empty, C006 credit limit
    4000 instead of 40000, C005 first name with a trailing space and C008 an invalid e-mail.
 
@@ -521,7 +523,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 475 passed (477 with a PostgreSQL test server)
+.\.venv\Scripts\python -m pytest -q                      :: everything: 476 passed (478 with a PostgreSQL test server)
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -533,7 +535,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 100 passed
+npm test              :: 102 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

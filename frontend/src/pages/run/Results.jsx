@@ -7,11 +7,18 @@ import ScheduleCard from '../../components/ScheduleCard.jsx'
 import { useRun } from '../RunWorkspace.jsx'
 import { Alert, Badge, Btn, Card, Empty, ResultBar, useAction, useLoad } from '../../components/ui.jsx'
 import ExecutionMonitor, { ResultModal } from './ExecutionMonitor.jsx'
-import QAReport from './QAReport.jsx'
 import StepNav from './StepNav.jsx'
 import { CATEGORIES, TestDetail, TypeBadge, useLatestResults } from './TestCases.jsx'
 import { isStandalone } from './flow.js'
 import Coverage, { VV, VV_ORDER, VVBadge } from './Coverage.jsx'
+
+const STATUS_RANK = { FAIL: 0, ERROR: 1, BLOCKED: 2, SKIPPED: 3, PASS: 4 }
+/** Failures first, then the rest in their order. */
+export const sortByStatus = (list, results) => list.map((t, i) => [t, i]).sort(([a, i], [b, j]) => {
+  const ra = STATUS_RANK[a.state === 'BLOCKED' ? 'BLOCKED' : results[a.id]?.status] ?? 5
+  const rb = STATUS_RANK[b.state === 'BLOCKED' ? 'BLOCKED' : results[b.id]?.status] ?? 5
+  return ra - rb || i - j
+}).map(([t]) => t)
 
 export default function Results() {
   const { runId, run, reload: reloadRun, meta } = useRun()
@@ -25,6 +32,7 @@ export default function Results() {
   const [dcov] = useLoad(() => api.get(`/runs/${runId}/data-coverage`), [runId, tick])
   const [force, setForce] = useState(false)
   const [groupBy, setGroupBy] = useState('VV')
+  const [show, setShow] = useState('FAILED') // FAILED | ALL: the table lists only what needs a look by default
   const [open, setOpen] = useState(null)
   const [busy, act] = useAction()
   const running = (execs || []).some(e => ['QUEUED', 'RUNNING'].includes(e.status))
@@ -46,6 +54,7 @@ export default function Results() {
   const tcs = allTcs.filter(t => t.selected !== false && !notCovered.has(t.id)) // not-covered test cases are not run
   const acs = tcData?.coverage?.acceptance_criteria || []
   const rowsFor = (id) => VV[id] ? tcs.filter(t => t.vv === id) : sa ? tcs.filter(t => t.category === id) : tcs.filter(t => id === 'TL' ? t.basis === 'TRANSFORMATION_LOGIC' : id === 'GEN' ? (!t.ac_ids.length && t.basis !== 'TRANSFORMATION_LOGIC') : t.ac_ids.includes(id))
+  const needsLook = (t) => t.state === 'BLOCKED' || ['FAIL', 'ERROR', 'BLOCKED'].includes(results[t.id]?.status)
   const tally = (list) => {
     const c = { PASS: 0, FAIL: 0, BLOCKED: 0, ERROR: 0, SKIPPED: 0 }
     list.forEach(t => { const s = t.state === 'BLOCKED' ? 'BLOCKED' : results[t.id]?.status; if (s && c[s] !== undefined) c[s]++ })
@@ -77,16 +86,13 @@ export default function Results() {
         <label className="row gap-s small mt"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} />Run again even if nothing changed (otherwise the previous identical results are reused)</label>
       </Card>
 
-      <RetestCard runId={runId} refreshKey={tick} canRun={meta?.role !== 'viewer' && !running} hasFailures={!!(latest.ACTUAL?.summary?.FAIL || latest.ACTUAL?.summary?.ERROR)}
-        onStarted={() => { reloadExecs(); reloadPack() }} />
-      <Coverage runId={runId} canEdit={meta?.role !== 'viewer'} refreshKey={tick} />
-      <ScheduleCard runId={runId} canEdit={meta?.role !== 'viewer'} />
-
       <Card title="Results of the selected test cases" sub={groupBy === 'VV' ? 'Verification (is the target file built right?) and validation (is the data right?). Click a status to see the evidence and, for failures, the AI analysis.'
         : sa ? 'Grouped by category. Click a status to see the evidence and, for failures, the AI analysis; click a test to see its acceptance criteria.'
           : 'Grouped by acceptance criterion, transformation logic and general checks. Click a status to see the evidence and, for failures, the AI analysis.'}
-        actions={<div className="seg">{[['VV', 'Validation / Verification'], ['DEFAULT', sa ? 'Categories' : 'Acceptance criteria groups']].map(([k, l]) =>
-          <button key={k} className={groupBy === k ? 'on' : ''} onClick={() => setGroupBy(k)}>{l}</button>)}</div>} flush>
+        actions={<><div className="seg" aria-label="Show">{[['FAILED', 'Needs a look'], ['ALL', 'All tests']].map(([k, l]) =>
+          <button key={k} className={show === k ? 'on' : ''} onClick={() => setShow(k)}>{l}</button>)}</div>
+          <div className="seg">{[['VV', 'Validation / Verification'], ['DEFAULT', sa ? 'Categories' : 'Acceptance criteria groups']].map(([k, l]) =>
+          <button key={k} className={groupBy === k ? 'on' : ''} onClick={() => setGroupBy(k)}>{l}</button>)}</div></>} flush>
         {!tcs.length ? <Empty>No test cases selected. <Link to={`/runs/${runId}/tests`}>Choose test cases</Link>.</Empty> : <div className="tw"><table className="t">
           <thead><tr><th>Group</th><th>Summary</th><th>Tests</th></tr></thead>
           <tbody>{(groupBy === 'VV' ? VV_ORDER.map(k => ({ id: k, label: VV[k].label, text: VV[k].text, vv: k })) : sa ? CATEGORIES.map(([title, text]) => ({ id: title, label: title, text })) : [...acs.map(a => ({ id: a.ac_id, label: a.ac_id, text: a.text })), { id: 'TL', label: 'Transformation logic', text: 'Checks derived from the SQL itself' },
@@ -97,25 +103,31 @@ export default function Results() {
               <tr key={a.id}>
                 <td style={{ maxWidth: 320 }}>{a.vv ? <VVBadge v={a.vv} /> : <span className="badge outline">{a.label}</span>}<div className="small mt-s">{a.text}</div></td>
                 <td style={{ minWidth: 140 }}><ResultBar s={tally(list)} /></td>
-                <td>{list.map(t => {
+                <td>{show === 'FAILED' && !list.some(needsLook) ? <span className="small muted">Nothing to look at: {list.length} test{list.length === 1 ? '' : 's'} passed or not run. <button className="linklike" style={{ color: 'var(--accent)' }} onClick={() => setShow('ALL')}>Show all</button></span>
+                  : <div className={`trows ${groupBy !== 'VV' ? 'with-vv' : ''}`}>{sortByStatus(show === 'FAILED' ? list.filter(needsLook) : list, results).map(t => {
                   const r = results[t.id]
                   const st = t.state === 'BLOCKED' ? 'BLOCKED' : r?.status
                   return (
-                    <div key={t.id} className="row gap-s small" style={{ marginBottom: 4 }}>
-                      <TypeBadge t={t.test_type} />
-                      {groupBy !== 'VV' && <VVBadge v={t.vv} />}
-                      {r ? <button className="btn sm ghost" style={{ padding: 0 }} onClick={() => setOpen({ r, ex: execIds[t.id] })}><Badge s={st} /></button>
-                        : st ? <span title={t.blocked_reason}><Badge s={st} /></span> : <span className="tiny muted">not run</span>}
-                      <button className="linklike" onClick={() => setDetail(t)}>{t.title}</button>
-                      {t.validation?.scope && <span className="tag-edge" title={`Checked only on the records with ${t.validation.scope.desc}`}>edge case</span>}
+                    <div key={t.id} className="trow">
+                      <span className="trow-type"><TypeBadge t={t.test_type} /></span>
+                      {groupBy !== 'VV' && <span className="trow-vv"><VVBadge v={t.vv} /></span>}
+                      <span className="trow-st">{r ? <button className="linklike" onClick={() => setOpen({ r, ex: execIds[t.id] })} title="Evidence and analysis"><Badge s={st} /></button>
+                        : st ? <span title={t.blocked_reason}><Badge s={st} /></span> : <span className="tiny muted">not run</span>}</span>
+                      <span className="trow-title"><button className="linklike" onClick={() => setDetail(t)}>{t.title}</button>
+                        {t.validation?.scope && <span className="tag-edge" title={`Checked only on the records with ${t.validation.scope.desc}`}>edge case</span>}</span>
                     </div>)
-                })}</td>
+                })}</div>}</td>
               </tr>)
           })}</tbody>
         </table></div>}
       </Card>
 
-      <QAReport refreshKey={tick} />
+      <RetestCard runId={runId} refreshKey={tick} canRun={meta?.role !== 'viewer' && !running} hasFailures={!!(latest.ACTUAL?.summary?.FAIL || latest.ACTUAL?.summary?.ERROR)}
+        onStarted={() => { reloadExecs(); reloadPack() }} />
+      <Coverage runId={runId} canEdit={meta?.role !== 'viewer'} refreshKey={tick} />
+      <ScheduleCard runId={runId} canEdit={meta?.role !== 'viewer'} />
+
+
       <details className="card card-b"><summary className="small"><b>Execution details</b> (executions, logs, retry and cancel)</summary>
         <div className="mt"><ExecutionMonitor compact onFinished={() => setTick(t => t + 1)} /></div></details>
       {detail && <TestDetail t={detail} onClose={() => setDetail(null)} />}

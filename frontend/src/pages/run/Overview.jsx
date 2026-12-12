@@ -37,8 +37,12 @@ export function stepCard(run, step, done, isNext, flow) {
       const prev = flow[flow.findIndex(s => s.key === 'results') - 1]
       if (!ex) return { badge: ['Not run', ''], detail: `Runs after step ${prev?.n}`, action: 'Open results' }
       if (['QUEUED', 'RUNNING'].includes(ex.status)) return { badge: ['Running', 'RUNNING'], detail: 'The tests are running', action: 'Watch the run' }
-      return { badge: done ? ['Report ready', 'COMPLETED'] : ex.FAIL + ex.ERROR ? ['Failures', 'FAIL'] : ['Passed', 'PASS'],
-        detail: `${ex.PASS} pass · ${ex.FAIL + ex.ERROR} fail`, action: 'Open results and report' }
+      return { badge: ex.FAIL + ex.ERROR ? ['Failures', 'FAIL'] : ['Passed', 'PASS'],
+        detail: `${ex.PASS} pass · ${ex.FAIL + ex.ERROR} fail`, action: 'Review the results' }
+    }
+    case 'report': {
+      if (done) return { badge: ['Ready', 'COMPLETED'], detail: `${plural(c.reports, 'report')} · Excel, HTML, JSON, Power BI`, action: 'Download the report' }
+      return { badge: ex ? todo : ['Not ready', ''], detail: ex ? 'Generate the report files' : 'Created after the run', action: 'Generate the report' }
     }
     default:
       return { badge: todo, detail: '', action: 'Open' }

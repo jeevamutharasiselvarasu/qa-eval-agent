@@ -464,3 +464,22 @@ def test_composite_key_gets_its_edge_case_tests(client):
     assert r["status"] == "FAIL" and "Checked on the 1 record(s)" in r["message"]  # the target fills the empty limit
     assert by[C("SEGMENT is carried over correctly for records with an empty (null) SEGMENT")]["status"] == "PASS"
     assert all(x["status"] != "ERROR" for x in ex["results"]), [x["message"] for x in ex["results"] if x["status"] == "ERROR"]
+
+
+def test_standalone_defects_are_one_per_problem_not_one_per_test(client):
+    rid = _standalone_run(client)
+    cfg, _ = _suggested(client, rid)
+    cfg["ignore_target"] = ["LOAD_TS"]
+    _save(client, rid, cfg)
+    ex = _run(client, rid)
+    failed = {r["test_case_id"] for r in ex["results"] if r["status"] == "FAIL"}
+    client.post(f"/api/runs/{rid}/defects/draft")
+    ds = [d for d in client.get(f"/api/runs/{rid}/defects").json() if d["status"] != "DISCARDED"]
+    assert len(ds) < len(failed)  # failures that point at one problem share a defect
+    titles = [d["title"].lower() for d in ds]
+    assert len(titles) == len(set(titles))
+    for col in ("FIRST_NAME", "CREDIT_LIMIT"):  # a column's failures, values and statistics, are one defect
+        assert sum(d["title"].upper().startswith(col) for d in ds) == 1, titles
+    records = [d for d in ds if "missing from the target" in d["title"]]
+    assert len(records) == 1 and "unexpected records" in records[0]["title"]
+    assert sorted(t for d in ds for t in d["test_case_ids"]) == sorted(failed)  # every failed test is in exactly one

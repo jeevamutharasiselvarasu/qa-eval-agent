@@ -25,7 +25,7 @@ describe('Run bar (option C)', () => {
     open('studio')
     const bar = (await screen.findByRole('link', { name: /Run hub/ })).closest('.runbar')
     expect(within(bar).getByRole('link', { name: /Run hub/ })).toHaveAttribute('href', '/runs/RUN-1/overview')
-    expect(within(bar).getByText('Step 2 of 4')).toBeInTheDocument()
+    expect(within(bar).getByText('Step 2 of 5')).toBeInTheDocument()
     expect(within(bar).getByRole('link', { name: /Requirements/ })).toHaveAttribute('href', '/runs/RUN-1/requirements')
     expect(within(bar).getByRole('link', { name: /Next: Test cases/ })).toHaveAttribute('href', '/runs/RUN-1/tests')
   })
@@ -44,7 +44,7 @@ describe('Run bar (option C)', () => {
     expect(within(bar).queryByText(/^Next:/)).not.toBeInTheDocument()
     const go = within(bar).getByLabelText('Go to')
     expect(go).toHaveValue('audit')
-    expect([...go.options].map(o => o.value)).toEqual(['overview', 'requirements', 'studio', 'tests', 'results', 'dev-check', 'defects', 'not-covered', 'profiling', 'audit'])
+    expect([...go.options].map(o => o.value)).toEqual(['overview', 'requirements', 'studio', 'tests', 'results', 'report', 'dev-check', 'defects', 'not-covered', 'profiling', 'audit'])
   })
 
   it('a standalone run lists no tools, on the hub or in the Go to menu', async () => {
@@ -56,12 +56,12 @@ describe('Run bar (option C)', () => {
     unmount()
     open('tests', run)
     const go = await screen.findByLabelText('Go to')
-    expect([...go.options].map(o => o.value)).toEqual(['overview', 'configure', 'tests', 'results'])
+    expect([...go.options].map(o => o.value)).toEqual(['overview', 'configure', 'tests', 'results', 'report'])
   })
 
   it('the hub header shows the progress and the next step button', async () => {
     open('overview', baseRun({ counts: { open_items: 0, executions: 0, reports: 0, test_cases: 56 } }))
-    expect(await screen.findByText('2 of 4 steps done')).toBeInTheDocument()
+    expect(await screen.findByText('2 of 5 steps done')).toBeInTheDocument()
     expect(screen.getByRole('progressbar', { name: 'Steps done' })).toHaveAttribute('aria-valuenow', '2')
   })
 })

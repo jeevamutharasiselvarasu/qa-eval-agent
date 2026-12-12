@@ -425,3 +425,16 @@ table.t td { padding: 10px; }
 .hub-card.tool .hub-title { font-size: 15.5px; }
 .hub-detail { color: var(--muted); font-size: 13px; }
 @media (max-width: 860px) { .shell, .shell.compact { background: var(--bg); } }
+
+/* results: one test per row, badges in fixed columns so the titles line up */
+.trows { display: flex; flex-direction: column; }
+.trow { display: grid; grid-template-columns: 86px 76px minmax(0, 1fr); gap: 4px 10px; align-items: start; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; line-height: 1.45; }
+.trows.with-vv .trow { grid-template-columns: 86px 100px 76px minmax(0, 1fr); }
+.trow:last-child { border-bottom: none; }
+.trow > span { min-width: 0; display: flex; align-items: center; }
+.trow-type, .trow-vv, .trow-st { padding-top: 1px; }
+.trow .badge { min-width: 0; }
+.trow-title { flex-wrap: wrap; gap: 4px 8px; }
+.trow-title .linklike { text-align: left; color: var(--text); font: inherit; }
+.trow-title .linklike:hover { color: var(--accent); }
+@media (max-width: 640px) { .trow, .trows.with-vv .trow { grid-template-columns: auto auto minmax(0, 1fr); } .trow-title { grid-column: 1 / -1; } .trows.with-vv .trow-vv { display: none; } }

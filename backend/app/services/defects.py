@@ -37,14 +37,55 @@ def _cause(rc: dict | None) -> str:
     return ""
 
 
+RECORD_TYPES = {"RECON_MISSING", "RECON_EXTRA", "ROW_COUNT", "KEY_COVERAGE", "KEY_SUBSET"}
+DUPLICATE_TYPES = {"KEY_UNIQUE", "DUPLICATE_ROWS"}
+SCHEMA_TYPES = {"SCHEMA_CHECK", "SCHEMA_EXPECTED", "FILE_CHECK", "UNMATCHED_DEFAULTS"}
+VALUE_TYPES = {"COLUMN_MATCH", "VALUE_PROPERTY", "NOT_NULL", "COLUMN_TYPE"}
+STAT_TYPES = {"NULL_COUNT", "AGGREGATE_MATCH"}
+
+
 def _group_key(tc: TestCase, rc: dict | None) -> str:
+    """The problem a failed test points at. Tests with the same verified cause share it; without a verified cause the
+    failures of one column share it, and so do the record-level checks (missing, extra, row count, key coverage)."""
     v = tc.validation or {}
+    kind, col = v.get("type"), str(v.get("column") or "").upper()
     cause = _cause(rc)
-    if not cause:
-        return tc.id
-    if v.get("type") == "COLUMN_MATCH":
-        return f"{str(v.get('column')).upper()}|{cause}"
-    return f"RECORDS|{cause}"
+    if cause:
+        return f"{col}|{cause}" if kind == "COLUMN_MATCH" and col else f"RECORDS|{cause}"
+    if kind in RECORD_TYPES:
+        return "RECORDS"
+    if kind in DUPLICATE_TYPES:
+        return "DUPLICATES"
+    if kind in SCHEMA_TYPES or (kind == "COLUMN_TYPE" and not col):
+        return "SCHEMA"
+    if col and kind in VALUE_TYPES:
+        return col
+    if col and kind in STAT_TYPES:
+        return f"STAT:{col}"
+    return tc.id
+
+
+def _merge_groups(groups: dict[str, list]) -> None:
+    """Fold groups that describe the same problem into one, in place."""
+
+    def move(key: str, home: str | None) -> None:
+        if home and home != key:
+            groups.setdefault(home, []).extend(groups.pop(key))
+
+    def column_home(col: str) -> str | None:
+        return next((k for k in groups if k.startswith(col + "|")), None) or (col if col in groups else None)
+
+    # a column's failures without a verified cause join its verified cause, when there is one
+    for key in [k for k in groups if "|" not in k and ":" not in k and k not in ("RECORDS", "DUPLICATES", "SCHEMA")]:
+        move(key, next((k for k in groups if k.startswith(key + "|")), None))
+    # record-level failures without a cause join the verified record cause
+    if "RECORDS" in groups:
+        move("RECORDS", next((k for k in groups if k.startswith("RECORDS|")), None))
+    # a column's counts or statistics that differ follow from that column's values, else from missing / extra records
+    for key in [k for k in groups if k.startswith("STAT:")]:
+        col = key[5:]
+        records = next((k for k in groups if k == "RECORDS" or k.startswith("RECORDS|")), None)
+        move(key, column_home(col) or records or col)
 
 
 def _hist(d: Defect, actor: str, event: str, execution: str | None = None) -> None:
@@ -68,7 +109,12 @@ def _text(run: QARun, ex: Execution, tests: list[tuple[TestCase, TestResult, dic
         subject = "Records"
     else:
         subject = v0.get("column") or tc0.category
-    title = f"{subject}: {cause}" if cause else f"{tc0.title}"
+    if cause:
+        title = f"{subject}: {cause}"
+    elif len(tests) == 1:
+        title = tc0.title
+    else:
+        title = _summary_title(tests, v0)
     sev = min((t.severity or "MAJOR" for t, _, _ in tests), key=lambda s: SEVERITY_ORDER.get(s, 9))
     where = f"Jira {run.jira_key}" if run.jira_key else "standalone validation"
     lines = [
@@ -102,6 +148,39 @@ def _text(run: QARun, ex: Execution, tests: list[tuple[TestCase, TestResult, dic
     return title[:300], "\n".join(lines), sev, cause
 
 
+def _summary_title(tests: list, v0: dict) -> str:
+    """Title of a defect whose failed tests share a column or a record-level problem but no verified cause."""
+    kinds = {(t.validation or {}).get("type") for t, _, _ in tests}
+    n = f"{len(tests)} failed tests"
+    if kinds & RECORD_TYPES:
+        names = (("RECON_MISSING", "records missing from the target"), ("RECON_EXTRA", "unexpected records in the target"))
+        what = [w for k, w in names if k in kinds]
+        text = " and ".join(what) or "record counts or keys differ from the source"
+        return f"{text[0].upper()}{text[1:]} ({n})"
+    if kinds <= DUPLICATE_TYPES:
+        return f"Duplicate records or keys in the target ({n})"
+    if kinds <= SCHEMA_TYPES | {"COLUMN_TYPE"}:
+        return f"Target columns do not match the expected layout ({n})"
+    col = next(((t.validation or {}).get("column") for t, _, _ in tests if (t.validation or {}).get("column")), None) or v0.get("column")
+    return f"{col}: values differ from the expected values ({n})" if col else f"{tests[0][0].title} ({n})"
+
+
+def _merge_old(db: Session, run: QARun, ex: Execution, groups: dict, by_key: dict, actor: str) -> int:
+    """Drafts from earlier runs, drafted one per test before failures were grouped, that a group now covers are
+    discarded as merged; nothing posted to Jira or edited by a person is touched."""
+    n = 0
+    for d in db.scalars(select(Defect).where(Defect.run_id == run.id, Defect.status == "DRAFT", Defect.edited.is_(False))):
+        if (d.source or "EXECUTION") != "EXECUTION" or d.group_key in groups:
+            continue
+        mine = set(d.test_case_ids or [])
+        home = next((k for k, tests in groups.items() if mine and mine <= {t.id for t, _, _ in tests}), None)
+        if home and by_key.get(home) is not None and by_key[home].id != d.id:
+            d.status = "DISCARDED"
+            _hist(d, actor, f"Merged into {by_key[home].id} (same problem)", ex.id)
+            n += 1
+    return n
+
+
 def draft_for_execution(db: Session, run: QARun, ex: Execution, actor: str) -> dict:
     """Draft (or refresh) a defect per distinct cause of the execution's failures; verify the open ones."""
     fails = list(db.scalars(select(TestResult).where(TestResult.execution_id == ex.id, TestResult.status == "FAIL")))
@@ -116,28 +195,37 @@ def draft_for_execution(db: Session, run: QARun, ex: Execution, actor: str) -> d
         tc = tcs.get(r.test_case_id)
         if tc:
             groups.setdefault(_group_key(tc, rcs.get(tc.id)), []).append((tc, r, rcs.get(tc.id)))
-    # a failed value property (upper-case, trimmed, decimals ...) of a column joins that column's verified cause
-    for key in [k for k in groups if "|" not in k]:
-        tc = groups[key][0][0]
-        v = tc.validation or {}
-        col = str(v.get("column") or "").upper()
-        home = next((k for k in groups if col and k.startswith(col + "|")), None) if v.get("type") == "VALUE_PROPERTY" else None
-        if v.get("type") == "ROW_COUNT":  # a wrong row count follows from the missing / extra records
-            home = next((k for k in groups if k.startswith("RECORDS|")), None)
-        if home:
-            groups[home].extend(groups.pop(key))
+    _merge_groups(groups)
     existing = {  # defects of the dev code check are verified by its rounds, not by runs on the uploaded data
         d.group_key: d for d in db.scalars(select(Defect).where(Defect.run_id == run.id)) if (d.source or "EXECUTION") == "EXECUTION"
     }
     created = updated = 0
+    by_key: dict = {}
     for key, tests in groups.items():
         title, desc, sev, cause = _text(run, ex, tests)
         d = existing.get(key)
+        if d is None:  # a defect already in Jira (or edited by a person) for these tests is kept, under the new key
+            ids = {t.id for t, _, _ in tests}
+            d = next(
+                (
+                    x
+                    for x in existing.values()
+                    if x.status in ("POSTED", "REOPENED") or (x.edited and x.status == "DRAFT")
+                    if set(x.test_case_ids or []) & ids and x.group_key not in groups
+                ),
+                None,
+            )
+            if d is not None:
+                existing.pop(d.group_key, None)
+                d.group_key = key
+                existing[key] = d
+        by_key[key] = d
         if d is None:
             d = Defect(run_id=run.id, group_key=key, execution_id=ex.id, created_by=actor, title=title, description=desc, severity=sev)
             d.test_case_ids, d.likely_cause, d.history = [t.id for t, _, _ in tests], cause, []
             _hist(d, actor, "Drafted", ex.id)
             db.add(d)
+            by_key[key] = d
             created += 1
             continue
         d.test_case_ids = sorted({*(d.test_case_ids or []), *(t.id for t, _, _ in tests)})
@@ -153,8 +241,10 @@ def draft_for_execution(db: Session, run: QARun, ex: Execution, actor: str) -> d
         updated += 1
     fixed = verify(db, run, ex, statuses, existing, set(groups), actor)
     db.flush()
-    audit(db, actor, "DEFECTS_DRAFTED", run.id, "EXECUTION", ex.id, created=created, updated=updated, fixed=fixed)
-    return {"created": created, "updated": updated, "fixed": fixed}
+    merged = _merge_old(db, run, ex, groups, by_key, actor)
+    db.flush()
+    audit(db, actor, "DEFECTS_DRAFTED", run.id, "EXECUTION", ex.id, created=created, updated=updated, fixed=fixed, merged=merged)
+    return {"created": created, "updated": updated, "fixed": fixed, "merged": merged}
 
 
 def verify(db: Session, run: QARun, ex: Execution, statuses: dict, existing: dict, failing_groups: set, actor: str) -> int:

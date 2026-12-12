@@ -11,6 +11,7 @@ import Profiling from './run/Profiling.jsx'
 import TransformationStudio from './run/TransformationStudio.jsx'
 import TestCases from './run/TestCases.jsx'
 import Results from './run/Results.jsx'
+import Report from './run/Report.jsx'
 import AuditTrail from './run/AuditTrail.jsx'
 import NotCovered from './run/NotCovered.jsx'
 import Defects from './run/Defects.jsx'
@@ -114,7 +115,7 @@ export default function RunWorkspace({ meta }) {
         <Route path="results" element={<Results />} />
         <Route path="approvals" element={<Navigate to="../tests" replace />} />
         <Route path="execution" element={<Navigate to="../results" replace />} />
-        <Route path="report" element={<Navigate to="../results" replace />} />
+        <Route path="report" element={<Report />} />
         <Route path="audit" element={<AuditTrail />} />
         <Route path="not-covered" element={<NotCovered />} />
         <Route path="defects" element={<Defects />} />

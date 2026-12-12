@@ -11,7 +11,9 @@ const SEV = { CRITICAL: 'FAIL', MAJOR: 'BLOCKED', MINOR: '' }
  *  that shows exactly what is sent; later runs verify each defect (FIXED / REOPENED). */
 export default function Defects() {
   const { runId, run, meta } = useRun()
-  const [list, reload] = useLoad(() => api.get(`/runs/${runId}/defects`), [runId])
+  const [all, reload] = useLoad(() => api.get(`/runs/${runId}/defects`), [runId])
+  // drafts merged into another defect (same problem) are not listed
+  const list = all && all.filter(d => !(d.status === 'DISCARDED' && (d.history || []).some(h => (h.event || '').startsWith('Merged into'))))
   const [open, setOpen] = useState(null) // the defect being edited: {id, title, description, severity}
   const [posting, setPosting] = useState(null) // {d, project, issue_type}
   const [busy, setBusy] = useState(null)
