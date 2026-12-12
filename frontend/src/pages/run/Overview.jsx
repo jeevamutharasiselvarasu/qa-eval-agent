@@ -100,7 +100,7 @@ export default function Overview() {
             )
           })}
         </div>
-        {!next && <div className="small muted mt-s"><ClipboardList size={13} style={{ verticalAlign: -2 }} /> All steps are done. The report can be downloaded from Results &amp; report.</div>}
+        {!next && <div className="small muted mt-s"><ClipboardList size={13} style={{ verticalAlign: -2 }} /> All steps are done. The report can be downloaded on the Report step.</div>}
       </section>
       {tools.length > 0 && <section aria-labelledby="hub-tools">
         <h2 className="hub-h" id="hub-tools">Tools</h2>

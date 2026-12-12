@@ -438,3 +438,8 @@ table.t td { padding: 10px; }
 .trow-title .linklike { text-align: left; color: var(--text); font: inherit; }
 .trow-title .linklike:hover { color: var(--accent); }
 @media (max-width: 640px) { .trow, .trows.with-vv .trow { grid-template-columns: auto auto minmax(0, 1fr); } .trow-title { grid-column: 1 / -1; } .trows.with-vv .trow-vv { display: none; } }
+/* five steps fit on one row on a laptop */
+.hub-grid:not(.tools) { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+/* on a phone, wide tables scroll sideways inside their card instead of squeezing each word into a column */
+@media (max-width: 640px) { .tw > table.t { min-width: 760px; } .tw > table.t td, .tw > table.t td * { overflow-wrap: break-word; word-break: normal; } }
+.hub-action { max-width: 100%; white-space: normal; text-align: left; }
