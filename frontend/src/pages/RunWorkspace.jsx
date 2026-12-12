@@ -67,10 +67,12 @@ function HubProgress({ run, runId, flow, done }) {
   return (
     <div className="hub-progress">
       <div className="hub-progress-l">
-        <div className="row between small"><b>{n} of {flow.length} steps done</b>{next && <span className="hp-next">Next: {next.title.toLowerCase()}</span>}</div>
+        <div className="row between small"><b>{n} of {flow.length} steps done</b>{next ? <span className="hp-next">Next: {next.title.toLowerCase()}</span> : <span className="hp-next">All steps done</span>}</div>
         <div className="hp-bar" role="progressbar" aria-label="Steps done" aria-valuemin={0} aria-valuemax={flow.length} aria-valuenow={n}><span style={{ width: `${(100 * n) / flow.length}%` }} /></div>
       </div>
-      {next && <Link className="btn primary" to={`/runs/${runId}/${next.key}`}>{card.action}<ArrowRight size={14} /></Link>}
+      {next
+        ? <Link className="btn primary" to={`/runs/${runId}/${next.key}`}>{card.action}<ArrowRight size={14} /></Link>
+        : <Link className="btn primary" to={`/runs/${runId}/report`}>Open the report<ArrowRight size={14} /></Link>}
     </div>
   )
 }
