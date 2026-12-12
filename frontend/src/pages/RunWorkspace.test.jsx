@@ -46,4 +46,22 @@ describe('Run bar (option C)', () => {
     expect(go).toHaveValue('audit')
     expect([...go.options].map(o => o.value)).toEqual(['overview', 'requirements', 'studio', 'tests', 'results', 'dev-check', 'defects', 'not-covered', 'profiling', 'audit'])
   })
+
+  it('a standalone run lists no tools, on the hub or in the Go to menu', async () => {
+    const run = baseRun({ mode: 'STANDALONE', jira_key: null, standalone: { configured: true, built: true }, counts: { open_items: 0, executions: 0, reports: 0 } })
+    const { unmount } = open('overview', run)
+    await screen.findByText('Steps')
+    expect(screen.queryByText('Tools')).not.toBeInTheDocument()
+    expect(screen.queryByText('Dev code check')).not.toBeInTheDocument()
+    unmount()
+    open('tests', run)
+    const go = await screen.findByLabelText('Go to')
+    expect([...go.options].map(o => o.value)).toEqual(['overview', 'configure', 'tests', 'results'])
+  })
+
+  it('the hub header shows the progress and the next step button', async () => {
+    open('overview', baseRun({ counts: { open_items: 0, executions: 0, reports: 0, test_cases: 56 } }))
+    expect(await screen.findByText('2 of 4 steps done')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Steps done' })).toHaveAttribute('aria-valuenow', '2')
+  })
 })

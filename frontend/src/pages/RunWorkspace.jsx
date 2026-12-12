@@ -5,7 +5,7 @@ import { api } from '../api.js'
 import { Alert, Loading, ModeBadge, PageHeader, StatePill, fmtDate, useLoad } from '../components/ui.jsx'
 import { flowFor, isStandalone, stepState } from './run/flow.js'
 import Configure from './run/Configure.jsx'
-import Overview from './run/Overview.jsx'
+import Overview, { stepCard } from './run/Overview.jsx'
 import Requirements from './run/Requirements.jsx'
 import Profiling from './run/Profiling.jsx'
 import TransformationStudio from './run/TransformationStudio.jsx'
@@ -22,16 +22,18 @@ export const useRun = () => useContext(RunCtx)
 
 // the tools next to the straight flow (the steps come from flow.js)
 export const TOOLS = [['dev-check', 'Dev code check'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']]
+/** Tools listed for a run: standalone runs list none (their pages stay reachable from links inside the steps). */
+export const toolsFor = (run) => (isStandalone(run) ? [] : TOOLS)
 
 /** Slim bar on every page of a run except the hub: back to the hub, where you are, Back / Next between steps,
  *  and a "Go to" menu to jump straight to any other step or tool. */
-function RunBar({ runId, flow, done, current }) {
+function RunBar({ runId, flow, done, current, tools }) {
   const nav = useNavigate()
   const i = flow.findIndex(s => s.key === current)
   const step = flow[i], prev = step && flow[i - 1], next = step && flow[i + 1]
   const tool = TOOLS.find(([k]) => k === current)
   const st = step && done[step.key]
-  const all = [['overview', 'Run hub'], ...flow.map(f => [f.key, `Step ${f.n} · ${f.label}`]), ...TOOLS]
+  const all = [['overview', 'Run hub'], ...flow.map(f => [f.key, `Step ${f.n} · ${f.label}`]), ...tools]
   return (
     <div className="runbar">
       <Link className="runbar-hub" to={`/runs/${runId}/overview`}><ArrowLeft size={14} />Run hub</Link>
@@ -56,6 +58,22 @@ function RunBar({ runId, flow, done, current }) {
   )
 }
 
+/** The hub's header line: how many steps are done, and the button for the next one. */
+function HubProgress({ run, runId, flow, done }) {
+  const n = flow.filter(f => done[f.key]?.done).length
+  const next = flow.find(f => !done[f.key]?.done)
+  const card = next && stepCard(run, next, false, true, flow)
+  return (
+    <div className="hub-progress">
+      <div className="hub-progress-l">
+        <div className="row between small"><b>{n} of {flow.length} steps done</b>{next && <span className="hp-next">Next: {next.title.toLowerCase()}</span>}</div>
+        <div className="hp-bar" role="progressbar" aria-label="Steps done" aria-valuemin={0} aria-valuemax={flow.length} aria-valuenow={n}><span style={{ width: `${(100 * n) / flow.length}%` }} /></div>
+      </div>
+      {next && <Link className="btn primary" to={`/runs/${runId}/${next.key}`}>{card.action}<ArrowRight size={14} /></Link>}
+    </div>
+  )
+}
+
 export default function RunWorkspace({ meta }) {
   const { runId, '*': sub } = useParams()
   const current = (sub || 'overview').split('/')[0]
@@ -69,7 +87,8 @@ export default function RunWorkspace({ meta }) {
   const label = sa ? 'Standalone' : run.jira_key
   return (
     <RunCtx.Provider value={{ run, reload, runId, meta }}>
-      <PageHeader title={run.name} docTitle={`${label} · ${run.name}`}
+      <PageHeader className={`run-head ${current === 'overview' ? 'is-hub' : ''}`} title={run.name} docTitle={`${label} · ${run.name}`}
+        extra={current === 'overview' && <HubProgress run={run} runId={runId} flow={flow} done={done} />}
         crumbs={<><Link to="/runs">Run history</Link><ChevronRight size={13} /><span>{label}</span></>}
         meta={<>
           <StatePill state={run.status} />
@@ -80,7 +99,7 @@ export default function RunWorkspace({ meta }) {
           <span className="mono">{run.id}</span>
           {run.project !== 'default' && <><span className="sep" /><span>Project {run.project}</span></>}
         </>} />
-      {current !== 'overview' && <RunBar runId={runId} flow={flow} done={done} current={current} />}
+      {current !== 'overview' && <RunBar runId={runId} flow={flow} done={done} current={current} tools={toolsFor(run)} />}
       <div className="run-main">
       <Routes>
         <Route index element={<Navigate to="overview" replace />} />

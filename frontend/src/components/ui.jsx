@@ -199,13 +199,13 @@ export function Loading({ rows = 3, label = 'Loading' }) {
 }
 
 /** Page heading with optional breadcrumb, description and actions. Also sets the browser tab title. */
-export function PageHeader({ title, description, crumbs, actions, meta, docTitle }) {
+export function PageHeader({ title, description, crumbs, actions, meta, docTitle, className = '', extra }) {
   useEffect(() => {
     const t = docTitle || (typeof title === 'string' ? title : '')
     document.title = t ? `${t} · S2T QA Agent` : 'S2T QA Agent'
   }, [docTitle, title])
   return (
-    <div className="page-head">
+    <div className={`page-head ${className}`}>
       <div className="grow">
         {crumbs && <nav className="crumbs" aria-label="Breadcrumb">{crumbs}</nav>}
         <h1>{title}</h1>
@@ -213,6 +213,7 @@ export function PageHeader({ title, description, crumbs, actions, meta, docTitle
         {meta && <div className="page-meta">{meta}</div>}
       </div>
       {actions && <div className="row wrap gap-s">{actions}</div>}
+      {extra && <div className="page-extra">{extra}</div>}
     </div>
   )
 }

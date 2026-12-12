@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { ArrowRight, Check, ClipboardList, Code2, Bug, CircleDashed, Database, History } from 'lucide-react'
 import { api } from '../../api.js'
-import { useRun } from '../RunWorkspace.jsx'
+import { useRun, toolsFor } from '../RunWorkspace.jsx'
 import { Badge, useLoad } from '../../components/ui.jsx'
 import { flowFor, isStandalone, stepState } from './flow.js'
 
@@ -72,7 +72,8 @@ export default function Overview() {
   const flow = flowFor(run)
   const state = stepState(run)
   const next = flow.find(s => !state[s.key]?.done)
-  const tools = toolCards(run, dc ? dc.not_covered?.length ?? 0 : null)
+  const shown = new Set(toolsFor(run).map(([k]) => k))
+  const tools = toolCards(run, dc ? dc.not_covered?.length ?? 0 : null).filter(t => shown.has(t.key))
   return (
     <div className="hub">
       <section aria-labelledby="hub-steps">
@@ -97,7 +98,7 @@ export default function Overview() {
         </div>
         {!next && <div className="small muted mt-s"><ClipboardList size={13} style={{ verticalAlign: -2 }} /> All steps are done. The report can be downloaded from Results &amp; report.</div>}
       </section>
-      <section aria-labelledby="hub-tools">
+      {tools.length > 0 && <section aria-labelledby="hub-tools">
         <h2 className="hub-h" id="hub-tools">Tools</h2>
         <div className="hub-grid tools">
           {tools.map(t => (
@@ -111,7 +112,7 @@ export default function Overview() {
             </div>
           ))}
         </div>
-      </section>
+      </section>}
       <p className="tiny muted">{isStandalone(run)
         ? 'Standalone validation: the target file is compared directly with one source file, column by column. No Jira ticket, requirements or transformation logic are used.'
         : 'The requirements are read from Jira and its attachments. When they are complete, the SQL and the test cases are generated for you.'}</p>
