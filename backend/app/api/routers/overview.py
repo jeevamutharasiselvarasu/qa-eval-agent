@@ -24,16 +24,19 @@ router = APIRouter()
 @router.get("/meta")
 def meta(p: CurrentUser):
     s = get_settings()
-    from ...services.settings_svc import get_jira_config
+    from ...services.settings_svc import get_ai_config, get_jira_config
 
     jcfg = get_jira_config()
+    acfg = get_ai_config()
     return {
         "user": p.user,
         "role": p.role,
         "jira_mode": jcfg["mode"],
         "jira_site": jcfg["base_url"] if jcfg["mode"] == "cloud" else "",
-        "llm_mode": s.llm_mode,
-        "llm_allow_data_samples": s.llm_allow_data_samples,
+        "llm_mode": "openai" if acfg["enabled"] else "python",
+        "ai_mode": "with_ai" if acfg["enabled"] else "without_ai",
+        "ai_model": acfg["model"] if acfg["enabled"] else "",
+        "llm_allow_data_samples": acfg["allow_data_samples"] if acfg["enabled"] else False,
         "workflow_states": WORKFLOW_STATES,
         "exception_states": sorted(EXCEPTION_STATES),
         "blob_storage": {"provider": "azure", "auth": "machine identity", "allowed_accounts": s.blob_allowed_accounts},
@@ -125,6 +128,48 @@ def jira_settings_test(body: JiraSettingsBody, db: DB, p: Admin):
         return {"ok": False, "code": e.code, "message": str(e), "hint": hints.get(e.code, "")}
     audit(db, p.user, "JIRA_CONNECTION_TESTED", None, "SETTINGS", "jira", ok=True, site=cfg["base_url"])
     return {"ok": True, **info}
+
+
+class AISettingsBody(BaseModel):
+    mode: Literal["with_ai", "without_ai"] | None = None
+    base_url: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=120)
+    api_key: str | None = Field(default=None, max_length=2000)  # write-only; never returned
+    clear_key: bool = False
+    allow_data_samples: bool | None = None
+
+
+@router.get("/settings/ai")
+def ai_settings_get(db: DB, p: Analyst):
+    from ...services.settings_svc import get_ai_config, public_ai
+
+    return public_ai(get_ai_config(db))
+
+
+@router.put("/settings/ai")
+def ai_settings_put(body: AISettingsBody, db: DB, p: Admin):
+    from ...services.settings_svc import save_ai
+
+    return wf(save_ai, db, body.model_dump(), p.user)
+
+
+@router.post("/settings/ai/test")
+def ai_settings_test(body: AISettingsBody, db: DB, p: Admin):
+    """Try the submitted (or saved) provider with a harmless question, without saving. No run data is sent."""
+    from ...services.llm import LLMError, OpenAILLM
+    from ...services.settings_svc import merged_ai
+
+    cfg = wf(merged_ai, db, {**body.model_dump(), "mode": "with_ai"})
+    try:
+        out = OpenAILLM(config=cfg).explain_code("SQL", "SELECT 1 AS one", {})
+    except LLMError as e:
+        return {
+            "ok": False,
+            "message": str(e)[:400],
+            "hint": "Check the API address, the model name and the key; the network or proxy must allow the address.",
+        }
+    audit(db, p.user, "AI_CONNECTION_TESTED", None, "SETTINGS", "ai", ok=True, base_url=cfg["base_url"], model=cfg["model"])
+    return {"ok": True, "model": cfg["model"], "sample": out.explanation[:200]}
 
 
 class TicketBody(BaseModel):

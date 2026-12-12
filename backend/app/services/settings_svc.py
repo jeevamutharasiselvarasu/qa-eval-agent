@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from urllib.parse import urlparse
 
@@ -144,3 +145,130 @@ def save_jira(db: Session, data: dict, actor: str) -> dict:
         token_changed=bool(data.get("api_token") or data.get("clear_token")),
     )
     return public_jira(get_jira_config(db))
+
+
+# ------------------------------------------------------------------------------------------------ AI (with / without)
+AI_KEY = "ai"
+
+
+def _env_ai() -> dict:
+    s = get_settings()
+    return {
+        "enabled": s.llm_mode == "openai" and bool(s.llm_api_key),
+        "base_url": s.llm_base_url,
+        "model": s.llm_model,
+        "api_key": s.llm_api_key,
+        "allow_data_samples": s.llm_allow_data_samples,
+        "timeout_s": s.llm_timeout_s,
+        "source": "env",
+        "updated_by": None,
+        "updated_at": None,
+    }
+
+
+def get_ai_config(db: Session | None = None) -> dict:
+    """Effective AI setting: with or without AI, and the provider (includes the decrypted key: never return it)."""
+
+    def read(d: Session) -> dict:
+        row = d.get(AppSetting, AI_KEY)
+        if not row:
+            return _env_ai()
+        v = row.value or {}
+        key = decrypt(row.secret_enc) if row.secret_enc else ""
+        return {
+            "enabled": bool(v.get("enabled")) and bool(key),
+            "base_url": v.get("base_url") or get_settings().llm_base_url,
+            "model": v.get("model") or get_settings().llm_model,
+            "api_key": key or "",
+            "allow_data_samples": bool(v.get("allow_data_samples")),
+            "timeout_s": get_settings().llm_timeout_s,
+            "source": "settings",
+            "updated_by": row.updated_by,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            "key_unreadable": bool(row.secret_enc) and key is None,
+        }
+
+    if db is not None:
+        return read(db)
+    with session_scope() as d:
+        return read(d)
+
+
+def public_ai(cfg: dict) -> dict:
+    out = {k: v for k, v in cfg.items() if k != "api_key"}
+    out["key_set"] = bool(cfg.get("api_key"))
+    out["mode"] = "with_ai" if cfg["enabled"] else "without_ai"
+    return out
+
+
+def normalize_ai_url(url: str) -> str:
+    """https:// for a hosted provider; http:// only for a model server on this machine (e.g. a local Ollama)."""
+    url = (url or "").strip().rstrip("/")
+    if not url:
+        return get_settings().llm_base_url
+    if "://" not in url:
+        url = "https://" + url
+    p = urlparse(url)
+    if not p.hostname or p.query or p.fragment or p.username:
+        raise ValueError("Enter the API address only, e.g. https://api.openai.com/v1 or https://<name>.openai.azure.com/openai/v1")
+    local = p.hostname in ("localhost", "127.0.0.1", "::1")
+    if p.scheme != "https" and not (p.scheme == "http" and local):
+        raise ValueError("The AI address must use https:// (http:// is accepted only for a model server on this machine)")
+    if not local:
+        _guard_host(p.hostname)
+    return url
+
+
+def merged_ai(db: Session, data: dict) -> dict:
+    cur = get_ai_config(db)
+    new = dict(cur)
+    mode = data.get("mode")
+    if mode not in (None, "with_ai", "without_ai"):
+        raise ValueError("mode must be 'with_ai' or 'without_ai'")
+    if data.get("base_url") is not None:
+        new["base_url"] = normalize_ai_url(data["base_url"])
+    if data.get("model") is not None:
+        model = data["model"].strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", model or "x"):
+            raise ValueError("The model name has characters that are not allowed")
+        new["model"] = model or get_settings().llm_model
+    if data.get("api_key"):
+        new["api_key"] = data["api_key"].strip()
+    if data.get("clear_key"):
+        new["api_key"] = ""
+    if data.get("allow_data_samples") is not None:
+        new["allow_data_samples"] = bool(data["allow_data_samples"])
+    want = (mode or ("with_ai" if cur["enabled"] else "without_ai")) == "with_ai"
+    if want and not new["api_key"]:
+        raise ValueError("With AI needs an API key for the provider")
+    new["enabled"] = want
+    return new
+
+
+def save_ai(db: Session, data: dict, actor: str) -> dict:
+    new = merged_ai(db, data)
+    row = db.get(AppSetting, AI_KEY) or AppSetting(key=AI_KEY)
+    row.value = {
+        "enabled": new["enabled"],
+        "base_url": new["base_url"],
+        "model": new["model"],
+        "allow_data_samples": new["allow_data_samples"],
+    }
+    row.secret_enc = encrypt(new["api_key"]) if new["api_key"] else None
+    row.updated_by = actor
+    db.add(row)
+    db.flush()
+    audit(
+        db,
+        actor,
+        "AI_SETTINGS_SAVED",
+        None,
+        "SETTINGS",
+        AI_KEY,
+        mode="with_ai" if new["enabled"] else "without_ai",
+        base_url=new["base_url"],
+        model=new["model"],
+        allow_data_samples=new["allow_data_samples"],
+        key_changed=bool(data.get("api_key") or data.get("clear_key")),
+    )
+    return public_ai(get_ai_config(db))

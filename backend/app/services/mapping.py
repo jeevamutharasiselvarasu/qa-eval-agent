@@ -1,7 +1,8 @@
 """MappingService: evidence-based source-to-target mapping proposals and the draft transformation they imply.
 
 Explicit Jira/attachment rules -> JIRA_EXPLICIT / ATTACHMENT_DERIVED mappings (ACCEPTED, still subject to bundle
-approval). Name/type similarity alone -> AI_INFERRED (PROPOSED, LOW confidence, must be confirmed).
+approval). Name/type similarity alone (same name, or alike names by the Python column-name model) -> MODEL_INFERRED
+(PROPOSED, LOW confidence, must be confirmed).
 """
 
 from __future__ import annotations
@@ -67,6 +68,23 @@ class Ctx:
 
     def real(self, alias: str, column: str) -> str:
         return next((c for c in self.cols.get(alias, []) if c.upper() == column.upper()), column)
+
+
+def _alike_column(ctx: Ctx, target: str, target_type: str) -> tuple[str, str, float] | None:
+    """The one source column whose name the Python column-name model finds alike (CUST_ID ~ CUSTOMER_ID), if its type fits."""
+    from .pymodels import best_match
+
+    cands = {f"{a}.{c}": (a, c) for a, cs in ctx.cols.items() for c in cs}
+    hit = best_match(target, [c for _, c in cands.values()], cutoff=0.85)
+    if not hit:
+        return None
+    owners = [(a, c) for a, c in cands.values() if c == hit[0]]
+    if len(owners) != 1:
+        return None
+    a, c = owners[0]
+    if target_type and _family(ctx.types.get((a, c.upper()), "")) != _family(target_type):
+        return None
+    return a, c, hit[1]
 
 
 def qualify_expression(expr: str, ctx: Ctx, hint: str | None) -> tuple[str, list[str], list[str]]:
@@ -138,7 +156,7 @@ def propose(db: Session, run_id: str, actor: str) -> list[ColumnMapping]:
             for r in ctx.reqs
             if r.kind in ("DERIVED_COLUMN", "DIRECT_MAPPING")
             and (r.spec.get("target") or "").upper() == T
-            and r.provenance != "AI_INFERRED"
+            and r.provenance not in ("AI_INFERRED", "MODEL_INFERRED")
         ]
         att = [r for r in ctx.reqs if r.kind == "MAPPING_SPEC" and (r.spec.get("target") or "").upper() == T]
         notes: list[str] = []
@@ -173,7 +191,9 @@ def propose(db: Session, run_id: str, actor: str) -> list[ColumnMapping]:
         elif grp := [
             r
             for r in ctx.reqs
-            if r.kind == "DERIVED_COLUMN" and r.provenance != "AI_INFERRED" and T in [g.upper() for g in r.spec.get("group_by", [])]
+            if r.kind == "DERIVED_COLUMN"
+            and r.provenance not in ("AI_INFERRED", "MODEL_INFERRED")
+            and T in [g.upper() for g in r.spec.get("group_by", [])]
         ]:
             # grouping key named in a Jira rule ("... per SALE_DATE, PRODUCT_CODE") is an explicit target dimension;
             # take it from the dataset that the aggregated columns come from
@@ -212,9 +232,19 @@ def propose(db: Session, run_id: str, actor: str) -> list[ColumnMapping]:
             if alias and _family(ctx.types.get((alias, T), "")) == _family(tt):
                 expr = f"{alias}.{ctx.real(alias, tgt)}"
                 srcs = [expr]
-                prov, conf, status = "AI_INFERRED", "LOW", "PROPOSED"
+                prov, conf, status = "MODEL_INFERRED", "LOW", "PROPOSED"
                 mtype = "DIRECT"
                 notes.append("Proposed from matching column name and compatible type only; no Jira evidence. Confirm or reject.")
+            elif alias is None and (alike := _alike_column(ctx, tgt, tt)):
+                alias, col, score = alike
+                expr = f"{alias}.{col}"
+                srcs = [expr]
+                prov, conf, status = "MODEL_INFERRED", "LOW", "PROPOSED"
+                mtype = "DIRECT"
+                notes.append(
+                    f"Proposed by the column-name model: {tgt} looks like {alias}.{col} ({score:.0%} alike) and the types fit; "
+                    "no Jira evidence. Confirm or reject."
+                )
             else:
                 if note:
                     notes.append(note)
@@ -227,7 +257,7 @@ def propose(db: Session, run_id: str, actor: str) -> list[ColumnMapping]:
                     expression="",
                     requirement_ids=[],
                     evidence="No rule or matching source column found",
-                    provenance="AI_INFERRED",
+                    provenance="MODEL_INFERRED",
                     confidence="LOW",
                     status="PROPOSED",
                     is_key=T in key_cols,

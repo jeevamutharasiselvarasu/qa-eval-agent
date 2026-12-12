@@ -3,10 +3,10 @@ import { Link } from 'react-router-dom'
 import CodeMirror from '@uiw/react-codemirror'
 import { sql as sqlLang, StandardSQL } from '@codemirror/lang-sql'
 import { python } from '@codemirror/lang-python'
-import { Sparkles, BookOpen, Wrench, ShieldCheck, Save, Play, CheckCircle2, XCircle, History, Database, RotateCcw, Eye } from 'lucide-react'
+import { Cpu, Sparkles, BookOpen, Wrench, ShieldCheck, Save, Play, CheckCircle2, XCircle, History, Database, RotateCcw, Eye } from 'lucide-react'
 import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
-import { Alert, Badge, Btn, Card, DataTable, Empty, Loading, Modal, fmtDate, useAction, useLoad } from '../../components/ui.jsx'
+import { Alert, Badge, Btn, Card, DataTable, EngineBadge, Empty, Loading, Modal, fmtDate, useAction, useLoad } from '../../components/ui.jsx'
 import VisualBuilder from './VisualBuilder.jsx'
 import StepNav from './StepNav.jsx'
 
@@ -35,6 +35,7 @@ function Diff({ a, b }) {
 
 export default function TransformationStudio() {
   const { runId, reload: reloadRun, meta } = useRun()
+  const withAi = meta?.ai_mode === 'with_ai'
   const [tr, reload] = useLoad(() => api.get(`/runs/${runId}/transformations`), [runId])
   const [spec, reloadSpec] = useLoad(() => api.get(`/runs/${runId}/target-spec`), [runId])
   const [schema] = useLoad(() => api.get(`/runs/${runId}/transformations/schema`), [runId])
@@ -108,7 +109,7 @@ export default function TransformationStudio() {
   const loadVersion = (v) => { setMode(v.mode); setDrafts(d => ({ ...d, [v.mode]: v.mode === 'VISUAL' ? v.visual_spec : v.code })); setLoadedFrom(v.id) }
 
   const generate = () => act('gen', async () => {
-    const v = await api.post(`/runs/${runId}/transformations/generate`, { mode, instruction })
+    const v = await api.post(`/runs/${runId}/transformations/generate`, { mode, instruction: withAi ? instruction : '' })
     loadVersion(v); setOut({ kind: 'validation', ...v.validation }); setInstruction(''); refresh()
   }, `AI draft saved as a new version — review it before approving`)
   const validate = () => act('val', async () => setOut({ kind: 'validation', ...(await api.post(`/runs/${runId}/transformations/validate`, body())) }))
@@ -121,7 +122,7 @@ export default function TransformationStudio() {
     if (!v.validation.valid) { setOut({ kind: 'validation', ...v.validation }); return }
     setOut({ kind: 'preview', ...(await api.post(`/runs/${runId}/transformations/${v.id}/preview`, { limit: Number(limit) })) })
   })
-  const doExplain = () => act('exp', async () => setExplain((await api.post(`/runs/${runId}/transformations/explain`, body())).explanation))
+  const doExplain = () => act('exp', async () => setExplain(await api.post(`/runs/${runId}/transformations/explain`, body())))
   const doFix = () => act('fix', async () => setFix(await api.post(`/runs/${runId}/transformations/fix`, { ...body(), error: lastErr ? `${lastErr.message}` : '' })))
   const decide = (decision) => {
     const reason = decision === 'REJECTED' ? window.prompt('Reason for rejection?') : ''
@@ -183,9 +184,11 @@ export default function TransformationStudio() {
               <CodeMirror ref={editor} value={drafts[mode] || ''} height="380px" extensions={ext} basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true, autocompletion: true }}
                 onChange={v => setDrafts(d => ({ ...d, [mode]: v }))} />}
             <div className="row wrap gap-s">
-              <input value={instruction} onChange={e => setInstruction(e.target.value)} placeholder={mode === 'VISUAL' ? 'AI draft from accepted mappings' : 'Optional instruction, e.g. “aggregate NET_AMOUNT by CUSTOMER_ID”'} className="grow" style={{ minWidth: 220 }} />
-              <Btn icon={Sparkles} busy={busy === 'gen'} onClick={generate} disabled={spec && !spec.ready && !(instruction.trim() && cur)}
-                title={spec && !spec.ready ? 'Complete the requirements first' : ''}>AI generate</Btn>
+              {withAi && mode !== 'VISUAL' && <input value={instruction} onChange={e => setInstruction(e.target.value)} aria-label="Instruction for the AI"
+                placeholder="Optional instruction for the AI, e.g. “aggregate NET_AMOUNT by CUSTOMER_ID”" className="grow" style={{ minWidth: 220 }} />}
+              <Btn icon={withAi && instruction.trim() ? Sparkles : Cpu} busy={busy === 'gen'} onClick={generate} disabled={spec && !spec.ready && !(instruction.trim() && cur)}
+                title={spec && !spec.ready ? 'Complete the requirements first' : withAi && instruction.trim() ? 'The AI changes the code as written' : 'Built from the requirements by the compiler (no AI)'}>
+                {withAi && instruction.trim() ? 'Change with AI' : 'Generate from requirements'}</Btn>
               <Btn icon={BookOpen} busy={busy === 'exp'} onClick={doExplain}>Explain</Btn>
               <Btn icon={Wrench} busy={busy === 'fix'} onClick={doFix} disabled={mode === 'VISUAL'} title={lastErr ? 'Suggest a fix for the last error' : 'Run or validate first'}>Fix</Btn>
             </div>
@@ -204,7 +207,9 @@ export default function TransformationStudio() {
         </div>
       </Card>
 
-      {explain && <Alert kind="info"><b>Explanation{meta?.llm_mode === 'mock' ? ' (mock provider)' : ''}:</b> {explain} <button className="btn sm ghost" onClick={() => setExplain(null)}>dismiss</button></Alert>}
+      {explain && <Alert kind="info"><div className="row wrap gap-s"><b>Explanation</b><EngineBadge p={explain.provider} />
+        <span className="grow" /><button className="btn sm ghost" onClick={() => setExplain(null)}>dismiss</button></div>
+        <div className="small mt-s" style={{ whiteSpace: 'pre-line' }}>{explain.explanation}</div></Alert>}
 
       {out && <Card title={out.kind === 'preview' ? `Preview · ${out.status}` : `Validation · ${out.valid ? 'passed' : 'failed'}`}
         sub={out.kind === 'preview' ? `${out.row_count} rows · ${out.duration_ms} ms · ${out.code_version}` : 'Safety, syntax and column checks against the uploaded files; no data was read.'}>
@@ -244,7 +249,7 @@ export default function TransformationStudio() {
 
       {fix && <Modal title="Suggested fix" onClose={() => setFix(null)} footer={<><button className="btn" onClick={() => setFix(null)}>Discard</button>
         <button className="btn primary" onClick={() => { setDrafts(d => ({ ...d, [mode]: fix.code })); setFix(null) }}>Apply to editor (not saved)</button></>}>
-        <p className="small">{fix.explanation} <Badge s="AI_INFERRED">{fix.provider}</Badge></p>
+        <p className="small">{fix.explanation} <EngineBadge p={fix.provider} /></p>
         <Diff a={drafts[mode]} b={fix.code} />
       </Modal>}
       {view && <Modal title={`v${view.version} · ${view.mode} · ${view.origin}`} onClose={() => setView(null)}

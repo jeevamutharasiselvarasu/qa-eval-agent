@@ -31,6 +31,7 @@ from ..core.common import audit, run_dir, set_state, sha256_obj
 from ..models import Dataset, DatasetProfile, QARun, TestCase
 from . import testcase_text
 from .contract import blank_is_null
+from .pymodels import best_match
 from .validation import TYPES, _family, key_expr
 
 COMPARE = ("AUTO", "NUMBER", "TEXT", "DATE")
@@ -161,6 +162,8 @@ def suggest(db: Session, run: QARun) -> dict:
             close = difflib.get_close_matches(_norm(tc), [_norm(c) for c in free], n=1, cutoff=0.85)
             c = next((x for x in free if close and _norm(x) == close[0]), None)
             why = "similar name"
+            if not c and (hit := best_match(tc, free, cutoff=0.9)):  # CUST_NM ~ CUSTOMER_NAME (Python column-name model)
+                c, why = hit[0], f"alike name ({hit[1]:.0%}, column-name model)"
         if c:
             found[tc] = (c, why)
             used.add(c.upper())

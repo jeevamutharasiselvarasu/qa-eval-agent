@@ -482,8 +482,11 @@ def _investigator(db: Session, run: QARun, ex: Execution):
 
 
 def analyze_failures(db: Session, ex: Execution) -> int:
-    s = get_settings()
-    llm = get_llm()
+    from . import pymodels
+    from .settings_svc import get_ai_config
+
+    allow_samples = get_ai_config(db)["allow_data_samples"]
+    llm = get_llm(db)
     run = db.get(QARun, ex.run_id)
     n = 0
     for old in db.scalars(select(FailureAnalysis).where(FailureAnalysis.execution_id == ex.id)):
@@ -516,15 +519,21 @@ def analyze_failures(db: Session, ex: Execution) -> int:
             evidence["source_value_matches"] = _source_matches(db, run, tc, samples)
         elif samples:
             evidence["sample_records"] = samples
-        send_samples = llm.name == "mock" or s.llm_allow_data_samples
+        # record values reach an AI provider only when an admin allowed it; the Python models run here and see them
+        send_samples = not llm.remote or allow_samples
         payload = evidence if send_samples else {k: v for k, v in evidence.items() if k not in ("sample_differences", "sample_records")}
+        before = len(getattr(llm, "fallbacks", []))
         out, ms, err = timed(llm.analyze_failure, payload)
+        provider = "ai" if llm.remote and len(getattr(llm, "fallbacks", [])) == before else "python"
+        if out and llm.remote:  # value patterns are found by the Python models, on this machine, with or without AI
+            pats = [x for x in pymodels.value_patterns(evidence.get("sample_differences") or []) if x not in out.likely_explanations]
+            out.likely_explanations = (pats + out.likely_explanations)[:10]
         db.add(
             LLMCall(
                 run_id=run.id,
                 purpose="FAILURE_ANALYSIS",
-                provider=llm.name,
-                sent_data_samples=send_samples and llm.name != "mock",
+                provider=provider,
+                sent_data_samples=bool(send_samples and llm.remote),
                 ok=err is None,
                 latency_ms=ms,
                 error=err,
@@ -562,13 +571,15 @@ def analyze_failures(db: Session, ex: Execution) -> int:
                 data["root_cause"] = rc
         data["evidence_id"] = r.evidence_id
         data["deterministic_status"] = r.status  # AI cannot change this
-        db.add(FailureAnalysis(execution_id=ex.id, test_result_id=r.id, test_case_id=tc.id, provider=llm.name, payload=data))
+        db.add(FailureAnalysis(execution_id=ex.id, test_result_id=r.id, test_case_id=tc.id, provider=provider, payload=data))
         n += 1
     if inv is not None:
         inv.close()
     set_state(db, run, "VALIDATION_COMPLETED", ex.started_by)
     set_state(db, run, "FAILURE_ANALYSIS_COMPLETED", ex.started_by)
-    audit(db, ex.started_by, "FAILURE_ANALYSIS_COMPLETED", run.id, "EXECUTION", ex.id, analysed=n, provider=llm.name)
+    audit(
+        db, ex.started_by, "FAILURE_ANALYSIS_COMPLETED", run.id, "EXECUTION", ex.id, analysed=n, provider="ai" if llm.remote else "python"
+    )
     db.commit()
     return n
 

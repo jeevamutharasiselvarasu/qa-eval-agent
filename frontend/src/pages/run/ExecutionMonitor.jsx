@@ -2,20 +2,20 @@ import React, { useEffect, useState } from 'react'
 import { Play, RotateCcw, Square, Download, Loader2 } from 'lucide-react'
 import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
-import { Alert, Badge, Btn, Card, DataTable, Empty, Ids, Loading, Modal, ResultBar, fmtDate, useAction, useLoad } from '../../components/ui.jsx'
+import { Alert, Badge, Btn, Card, DataTable, EngineBadge, Empty, Ids, Loading, Modal, ResultBar, fmtDate, useAction, useLoad } from '../../components/ui.jsx'
 import RootCause from '../../components/RootCause.jsx'
 
 function Analysis({ a }) {
-  if (!a) return <div className="small muted">No AI analysis for this result.</div>
+  if (!a) return <div className="small muted">No analysis for this result.</div>
   const sec = (t, xs) => <div className="mt-s"><h4>{t}</h4>{xs?.length ? <ul className="small" style={{ margin: '4px 0', paddingLeft: 18 }}>{xs.map((x, i) => <li key={i}>{x}</li>)}</ul> : <div className="tiny muted">None.</div>}</div>
   return (
     <div className="card card-b" style={{ background: 'var(--surface-2)' }}>
-      <div className="row wrap gap-s"><b>AI failure analysis</b><Badge s="AI_INFERRED">{a.provider}</Badge><Badge className="outline">{a.category}</Badge><Badge className="outline">suspected: {a.suspected_layer?.replaceAll('_', ' ').toLowerCase()}</Badge></div>
+      <div className="row wrap gap-s"><b>{a.provider === 'ai' ? 'AI failure analysis' : 'Failure analysis'}</b><EngineBadge p={a.provider} /><Badge className="outline">{a.category}</Badge><Badge className="outline">suspected: {a.suspected_layer?.replaceAll('_', ' ').toLowerCase()}</Badge></div>
       {sec('Confirmed facts (from deterministic evidence)', a.confirmed_facts)}
       {sec('Likely explanations', a.likely_explanations)}
       {sec('Unverified hypotheses', a.unverified_hypotheses)}
       {sec('Recommended follow-up checks', a.recommended_checks)}
-      <div className="tiny muted mt-s">AI analysis is advisory and cannot change the deterministic status ({a.deterministic_status}).</div>
+      <div className="tiny muted mt-s">The analysis is advisory and cannot change the status decided by the checks ({a.deterministic_status}).</div>
     </div>
   )
 }

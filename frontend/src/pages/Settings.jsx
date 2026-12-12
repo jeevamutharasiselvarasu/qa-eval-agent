@@ -4,6 +4,7 @@ import { api } from '../api.js'
 import { Alert, Badge, Btn, Card, Loading, PageHeader, fmtDate, useAction, useLoad } from '../components/ui.jsx'
 import DbConnections from '../components/DbConnections.jsx'
 import RepoConnections from '../components/RepoConnections.jsx'
+import AiSettings from '../components/AiSettings.jsx'
 
 export default function Settings({ meta, onSaved }) {
   const [cfg, reload] = useLoad(() => api.get('/settings/jira'), [])
@@ -32,7 +33,7 @@ export default function Settings({ meta, onSaved }) {
 
   return (
     <div>
-      <PageHeader title="Settings" description="Connect the app to your Jira Cloud site and to the databases it reads sources and targets from." />
+      <PageHeader title="Settings" description="Connect the app to your Jira Cloud site and to the databases it reads, and choose whether it works with or without AI." />
       <div className="grid g2" style={{ gridTemplateColumns: 'minmax(0,1.4fr) minmax(0,1fr)' }}>
         <Card title="Jira connection" actions={<Badge s={cfg.mode === 'cloud' ? 'APPROVED' : 'MOCK'}>{cfg.mode === 'cloud' ? 'Connected to Jira Cloud' : 'Using sample tickets'}</Badge>}
           sub={cfg.source === 'settings' ? `Saved by ${cfg.updated_by} · ${fmtDate(cfg.updated_at)}` : 'Currently from the .env file / defaults'}>
@@ -77,13 +78,9 @@ export default function Settings({ meta, onSaved }) {
             <p className="tiny muted mt">The token is encrypted before it is stored, is never sent back to the browser, and is used only to read issues,
               comments and text attachments. The app needs read access only.</p>
           </Card>
-          <Card title="AI provider">
-            <div className="row gap-s"><Badge s={meta?.llm_mode === 'mock' ? 'MOCK' : 'APPROVED'}>{meta?.llm_mode === 'mock' ? 'Offline helper (mock)' : 'OpenAI-compatible API'}</Badge></div>
-            <p className="tiny muted mt">Set <span className="mono">LLM_MODE</span>, <span className="mono">LLM_API_KEY</span> and <span className="mono">LLM_MODEL</span> in the
-              <span className="mono"> .env</span> file and restart the backend to change it.</p>
-          </Card>
         </div>
       </div>
+      <div className="mt"><AiSettings isAdmin={isAdmin} onSaved={onSaved} /></div>
       <div className="mt"><DbConnections isAdmin={isAdmin} /></div>
       <div className="mt"><RepoConnections isAdmin={isAdmin} /></div>
     </div>

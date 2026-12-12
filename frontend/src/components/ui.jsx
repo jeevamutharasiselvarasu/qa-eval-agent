@@ -230,3 +230,10 @@ export function ModeBadge({ run }) {
     ? <span className="pill mode sa" title="Source and target files only: no Jira, requirements or transformation">Standalone</span>
     : <span className="pill mode jira" title="Requirements from a Jira ticket">Jira-driven</span>
 }
+
+/** Which engine answered: the AI, or the Python models on this machine. */
+export function EngineBadge({ p }) {
+  return p === 'ai'
+    ? <Badge s="AI_INFERRED" title="Answered by the AI model">AI</Badge>
+    : <Badge s="MODEL_INFERRED" title="Answered by the Python models on this machine (no AI)">Python model</Badge>
+}

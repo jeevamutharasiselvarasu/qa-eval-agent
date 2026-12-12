@@ -1,8 +1,11 @@
 """AI provider layer. AI output is always a *proposal*; nothing here can set PASS/FAIL.
 
-Providers:
-  * MockLLM    - deterministic, offline heuristics (labelled provider="mock"). Used by tests/demos.
-  * OpenAILLM  - any OpenAI-compatible chat-completions endpoint (LLM_BASE_URL / LLM_API_KEY / LLM_MODEL).
+Two modes, chosen on the Settings page (AI section) or with LLM_MODE in .env:
+  * Without AI - PythonModels (provider "python"): local Python models (pymodels.py). Nothing leaves the machine.
+  * With AI    - HybridLLM (provider "ai"): an OpenAI-compatible endpoint for reading requirement text, free-text code
+                 changes, explanations, fixes and failure analysis, with the Python models as the fallback. The first
+                 SQL version is always built by the deterministic compiler, in both modes.
+MockLLM (provider "mock") is the older offline stand-in, kept for compatibility.
 
 All responses are validated against pydantic schemas before use. Jira text and dataset content are
 passed as clearly delimited untrusted data.
@@ -81,6 +84,7 @@ class FailureAnalysisOut(BaseModel):
 # ----------------------------------------------------------------- base
 class BaseLLM:
     name = "base"
+    remote = False  # True when calls leave the machine
 
     def propose_rules(self, jira_text: str) -> ProposedRules: ...
     def generate_code(self, mode: str, context: dict, instruction: str = "") -> CodeProposal: ...
@@ -94,6 +98,7 @@ class MockLLM(BaseLLM):
     """Deterministic offline stand-in. Its heuristics are intentionally conservative."""
 
     name = "mock"
+    remote = False
 
     def propose_rules(self, jira_text: str) -> ProposedRules:
         rules: list[ProposedRule] = []
@@ -259,13 +264,18 @@ class MockLLM(BaseLLM):
 class OpenAILLM(BaseLLM):
     name = "openai"
 
-    def __init__(self, client: httpx.Client | None = None):
+    remote = True
+
+    def __init__(self, client: httpx.Client | None = None, config: dict | None = None):
         s = get_settings()
-        if not s.llm_api_key:
-            raise LLMError("LLM_API_KEY is not set")
-        self.model = s.llm_model
-        self.url = s.llm_base_url.rstrip("/") + "/chat/completions"
-        self.client = client or httpx.Client(timeout=s.llm_timeout_s, headers={"Authorization": f"Bearer {s.llm_api_key}"})
+        cfg = config or {"api_key": s.llm_api_key, "model": s.llm_model, "base_url": s.llm_base_url, "timeout_s": s.llm_timeout_s}
+        if not cfg.get("api_key"):
+            raise LLMError("No API key is set for the AI provider")
+        self.model = cfg.get("model") or s.llm_model
+        self.url = (cfg.get("base_url") or s.llm_base_url).rstrip("/") + "/chat/completions"
+        self.client = client or httpx.Client(
+            timeout=cfg.get("timeout_s") or s.llm_timeout_s, headers={"Authorization": f"Bearer {cfg['api_key']}"}
+        )
 
     def _call(self, user: str, schema: type[BaseModel]) -> BaseModel:
         body = {
@@ -283,7 +293,7 @@ class OpenAILLM(BaseLLM):
             content = r.json()["choices"][0]["message"]["content"]
             return schema.model_validate_json(content)
         except (httpx.HTTPError, KeyError, ValidationError, json.JSONDecodeError) as e:
-            raise LLMError(f"LLM call failed or returned invalid output: {e}") from e
+            raise LLMError(f"The AI call failed or returned unusable output: {e}") from e
 
     def propose_rules(self, jira_text: str) -> ProposedRules:
         return self._call(
@@ -325,9 +335,110 @@ class OpenAILLM(BaseLLM):
         )
 
 
-def get_llm() -> BaseLLM:
-    if get_settings().llm_mode == "openai":
-        return OpenAILLM()
+class PythonModels(MockLLM):
+    """Without AI: local Python models (column-name model, rule classifier, SQL explainer and fixer, failure patterns)."""
+
+    name = "python"
+    remote = False
+
+    def __init__(self, classifier=None, known_columns: list[str] | None = None):
+        self.classifier = classifier
+        self.known_columns = known_columns or []
+
+    def propose_rules(self, jira_text: str) -> ProposedRules:
+        from . import pymodels
+
+        rules = super().propose_rules(jira_text).rules  # fixed patterns (decimal scale, single currency)
+        rules += [
+            ProposedRule(**{k: v for k, v in r.items() if k != "probability"})
+            for r in pymodels.propose_rules(jira_text, self.classifier, self.known_columns)
+        ]
+        return ProposedRules(rules=rules[:50], gaps=[])
+
+    def generate_code(self, mode: str, context: dict, instruction: str = "") -> CodeProposal:
+        if instruction.strip():
+            raise LLMError(
+                "Changing the code from a written instruction needs AI. Turn on 'With AI' on the Settings page, "
+                "or make the change in the Visual builder or by editing the code."
+            )
+        if mode == "SQL" and context.get("compiled_sql"):
+            return CodeProposal(code=context["compiled_sql"], explanation="Built from the requirements by the SQL compiler (no AI).")
+        if mode == "PYTHON" and context.get("compiled_python"):
+            return CodeProposal(code=context["compiled_python"], explanation="Built from the requirements by the Python compiler (no AI).")
+        raise LLMError(
+            context.get("compile_error") or context.get("python_error") or "Confirm the column rules first: there is nothing to build from"
+        )
+
+    def explain_code(self, mode: str, code: str, context: dict) -> Explanation:
+        from . import pymodels
+
+        return Explanation(explanation=pymodels.explain_sql(code) if mode in ("SQL", "VISUAL") else pymodels.explain_python(code))
+
+    def fix_code(self, mode: str, code: str, error: str, context: dict) -> CodeProposal:
+        from . import pymodels
+
+        if mode != "SQL":
+            return super().fix_code(mode, code, error, context)
+        fixed, why = pymodels.fix_sql(code, error, context.get("known_columns", []), context.get("known_tables", []))
+        return CodeProposal(code=fixed, explanation=why)
+
+    def analyze_failure(self, evidence: dict) -> FailureAnalysisOut:
+        from . import pymodels
+
+        out = super().analyze_failure(evidence)
+        patterns = pymodels.value_patterns(evidence.get("sample_differences") or [])
+        if patterns:
+            out.likely_explanations = (patterns + out.likely_explanations)[:10]
+        return out
+
+
+class HybridLLM(BaseLLM):
+    """With AI: the AI model where it adds value, the Python models as the fallback (and for the first SQL version)."""
+
+    name = "ai"
+    remote = True
+
+    def __init__(self, ai: BaseLLM, local: PythonModels):
+        self.ai, self.local = ai, local
+        self.model = getattr(ai, "model", "")
+        self.fallbacks: list[str] = []
+
+    def _try(self, what: str, fn_ai, fn_local):
+        try:
+            return fn_ai()
+        except LLMError as e:
+            self.fallbacks.append(f"{what}: {e}")
+            return fn_local()
+
+    def propose_rules(self, jira_text: str) -> ProposedRules:
+        return self._try("rules", lambda: self.ai.propose_rules(jira_text), lambda: self.local.propose_rules(jira_text))
+
+    def generate_code(self, mode: str, context: dict, instruction: str = "") -> CodeProposal:
+        if not instruction.strip():  # the first version always comes from the compiler: predictable and checkable
+            return self.local.generate_code(mode, context, "")
+        return self.ai.generate_code(mode, context, instruction)
+
+    def explain_code(self, mode: str, code: str, context: dict) -> Explanation:
+        return self._try("explain", lambda: self.ai.explain_code(mode, code, context), lambda: self.local.explain_code(mode, code, context))
+
+    def fix_code(self, mode: str, code: str, error: str, context: dict) -> CodeProposal:
+        return self._try(
+            "fix", lambda: self.ai.fix_code(mode, code, error, context), lambda: self.local.fix_code(mode, code, error, context)
+        )
+
+    def analyze_failure(self, evidence: dict) -> FailureAnalysisOut:
+        return self._try("analysis", lambda: self.ai.analyze_failure(evidence), lambda: self.local.analyze_failure(evidence))
+
+
+def get_llm(db=None, classifier=None, known_columns: list[str] | None = None) -> BaseLLM:
+    """The engine for the current AI setting (Settings page, else .env)."""
+    from .settings_svc import get_ai_config
+
+    cfg = get_ai_config(db)
+    local = PythonModels(classifier, known_columns)
+    if cfg["enabled"] and cfg["api_key"]:
+        return HybridLLM(OpenAILLM(config=cfg), local)
+    return local
     return MockLLM()
 
 

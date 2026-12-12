@@ -190,7 +190,9 @@ def test_two_approval_gate_and_one_click_validation_with_report(client):
     r = client.post(f"/api/runs/{rid}/test-pack/approve", json={"decision": "APPROVED"})
     assert r.status_code == 400 and "transformation" in r.json()["detail"].lower()
     st = client.get(f"/api/runs/{rid}/test-pack").json()
-    assert len(st["ignored_requirements"]) == 2  # undecided AI proposals are listed as not used, and don't block
+    # undecided proposals (Python models here) are listed as not used, and do not block; sentences the rule parser
+    # already turned into rules are not proposed again
+    assert len(st["ignored_requirements"]) == 1 and st["ignored_requirements"][0]["provenance"] == "MODEL_INFERRED"
     done = _approve_and_run(client, rid)
     assert [d["track"] for d in done] == ["ACTUAL"] and all(d["status"] == "COMPLETED" for d in done)
     for _ in range(40):

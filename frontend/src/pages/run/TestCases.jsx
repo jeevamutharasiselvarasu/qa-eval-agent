@@ -213,7 +213,7 @@ export default function TestCases() {
           <table className="t mt-s"><tbody>{Object.entries(pack.artifacts).filter(([, v]) => v.status !== 'NOT_READY').map(([k, v]) => (
             <tr key={k}><td className="small">{LABELS[k]}</td><td className="small muted">{v.artifact_version}</td><td><Badge s={v.status} /></td></tr>))}</tbody></table>
           {pack.ignored_requirements.length + pack.ignored_mappings.length > 0 && <div className="tiny muted mt-s">
-            Not used: {pack.ignored_requirements.length} AI note(s) and {pack.ignored_mappings.length} unconfirmed column suggestion(s).</div>}
+            Not used: {pack.ignored_requirements.length} suggestion(s) and {pack.ignored_mappings.length} unconfirmed column suggestion(s).</div>}
         </details>}
       </div>}
 

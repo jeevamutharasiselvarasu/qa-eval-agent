@@ -443,3 +443,11 @@ table.t td { padding: 10px; }
 /* on a phone, wide tables scroll sideways inside their card instead of squeezing each word into a column */
 @media (max-width: 640px) { .tw > table.t { min-width: 760px; } .tw > table.t td, .tw > table.t td * { overflow-wrap: break-word; word-break: normal; } }
 .hub-action { max-width: 100%; white-space: normal; text-align: left; }
+
+/* with / without AI */
+.badge.MODEL_INFERRED, .badge.GENERATED { background: var(--mint-050, #ecf7f2); color: #2a6e57; }
+.ai-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.ai-mode { display: flex; flex-direction: column; gap: 6px; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1.5px solid var(--border-strong); border-radius: 14px; padding: 14px 16px; cursor: pointer; }
+.ai-mode:hover:not(:disabled) { border-color: var(--accent); }
+.ai-mode.on { border: 2px solid var(--mint); padding: 13px 15px; box-shadow: var(--glow); }
+.ai-mode:disabled { cursor: default; opacity: .85; }

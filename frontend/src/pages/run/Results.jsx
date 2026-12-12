@@ -86,9 +86,9 @@ export default function Results() {
         <label className="row gap-s small mt"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} />Run again even if nothing changed (otherwise the previous identical results are reused)</label>
       </Card>
 
-      <Card title="Results of the selected test cases" sub={groupBy === 'VV' ? 'Verification (is the target file built right?) and validation (is the data right?). Click a status to see the evidence and, for failures, the AI analysis.'
-        : sa ? 'Grouped by category. Click a status to see the evidence and, for failures, the AI analysis; click a test to see its acceptance criteria.'
-          : 'Grouped by acceptance criterion, transformation logic and general checks. Click a status to see the evidence and, for failures, the AI analysis.'}
+      <Card title="Results of the selected test cases" sub={groupBy === 'VV' ? 'Verification (is the target file built right?) and validation (is the data right?). Click a status to see the evidence and, for failures, the analysis.'
+        : sa ? 'Grouped by category. Click a status to see the evidence and, for failures, the analysis; click a test to see its acceptance criteria.'
+          : 'Grouped by acceptance criterion, transformation logic and general checks. Click a status to see the evidence and, for failures, the analysis.'}
         actions={<><div className="seg" aria-label="Show">{[['FAILED', 'Needs a look'], ['ALL', 'All tests']].map(([k, l]) =>
           <button key={k} className={show === k ? 'on' : ''} onClick={() => setShow(k)}>{l}</button>)}</div>
           <div className="seg">{[['VV', 'Validation / Verification'], ['DEFAULT', sa ? 'Categories' : 'Acceptance criteria groups']].map(([k, l]) =>

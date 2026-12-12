@@ -550,6 +550,44 @@ def attachment_text(doc: dict) -> str:
     return ("\n\nAttachments:\n" + "\n".join(out)) if out else ""
 
 
+def _norm_sentence(t: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+
+def _overlaps(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+    wa, wb = set(a.split()), set(b.split())
+    return len(wa & wb) / max(1, min(len(wa), len(wb))) >= 0.8
+
+
+def _target_columns(db: Session, run_id: str) -> list[str]:
+    from ..models import Dataset
+
+    t = db.scalars(select(Dataset).where(Dataset.run_id == run_id, Dataset.role == "TARGET")).first()
+    return [c["name"] for c in (t.columns if t else [])]
+
+
+def rule_classifier(db: Session):
+    """The rule classifier: built-in examples plus the rules people confirmed or Jira stated in earlier runs."""
+    from .pymodels import RuleClassifier
+
+    clf = RuleClassifier()
+    rows = db.scalars(
+        select(Requirement)
+        .where(Requirement.provenance.in_(("JIRA_EXPLICIT", "ATTACHMENT_DERIVED", "USER_CONFIRMED")), Requirement.status != "REJECTED")
+        .order_by(Requirement.created_at.desc())
+        .limit(2000)
+    )
+    for r in rows:
+        text = r.evidence or r.description
+        if text and r.kind in ("DIRECT_MAPPING", "DERIVED_COLUMN", "FILTER", "JOIN", "UNIQUE_KEY", "NOT_NULL", "PRECISION", "DATA_TYPE"):
+            clf.learn(text, r.kind)
+    return clf
+
+
 def persist_analysis(db: Session, run_id: str, doc: dict, actor: str, use_ai: bool = True) -> AnalysisResult:
     res = analyze(doc)
     # preserve user-confirmed requirements and gap clarifications across re-analysis
@@ -586,18 +624,24 @@ def persist_analysis(db: Session, run_id: str, doc: dict, actor: str, use_ai: bo
         )
 
     if use_ai:
-        llm = get_llm()
+        llm = get_llm(db, rule_classifier(db), _target_columns(db, run_id))
         text = "\n".join(
             [doc.get("summary", ""), doc.get("description", "")]
             + [c.get("body", "") for c in doc.get("comments", []) if not detect_injection(c.get("body", ""))]
         )
         text += attachment_text(doc)
+        before = len(getattr(llm, "fallbacks", []))
         out, ms, err = timed(llm.propose_rules, text)
+        by_ai = llm.remote and len(getattr(llm, "fallbacks", [])) == before
+        prov, engine = ("AI_INFERRED", "ai") if by_ai else ("MODEL_INFERRED", "python")
+        if out and not by_ai:  # the Python model adds only sentences the rule parser did not already turn into rules
+            used = [_norm_sentence(e.evidence) for e in res.requirements if e.evidence]
+            out.rules = [r for r in out.rules if not any(_overlaps(_norm_sentence(r.evidence_quote), u) for u in used)]
         db.add(
             LLMCall(
                 run_id=run_id,
                 purpose="REQUIREMENT_PROPOSALS",
-                provider=llm.name,
+                provider=engine,
                 sent_data_samples=False,
                 ok=err is None,
                 latency_ms=ms,
@@ -613,9 +657,9 @@ def persist_analysis(db: Session, run_id: str, doc: dict, actor: str, use_ai: bo
                         kind=pr.kind,
                         description=pr.description,
                         spec={"target": pr.target_column} if pr.target_column else {},
-                        provenance="AI_INFERRED",
+                        provenance=prov,
                         confidence=pr.confidence,
-                        source_ref=f"ai:{llm.name}",
+                        source_ref=f"{engine}:{getattr(llm, 'model', '') or engine}",
                         evidence=pr.evidence_quote,
                         status="PROPOSED",
                     )
@@ -628,12 +672,12 @@ def persist_analysis(db: Session, run_id: str, doc: dict, actor: str, use_ai: bo
                         "description": g,
                         "detail": "Raised by AI review; confirm or dismiss.",
                         "affected": {"columns": re.findall(IDENT, g)},
-                        "evidence": f"ai:{llm.name}",
-                        "provenance": "AI_INFERRED",
+                        "evidence": f"{engine}:{getattr(llm, 'model', '') or engine}",
+                        "provenance": prov,
                     }
                 )
         elif err:
-            res.warnings.append(f"AI requirement review unavailable: {err[:200]}")
+            res.warnings.append(f"Requirement review unavailable: {err[:200]}")
 
     for g in res.gaps:
         prev = old_gaps.pop(g["id"], None)

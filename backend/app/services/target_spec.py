@@ -117,7 +117,7 @@ def apply_overrides(db: Session, run_id: str, actor: str = "system") -> None:
     user_targets = {(r.spec.get("target") or "").upper() for r in user if r.kind in COLUMN_KINDS} - {""}
     superseded_kinds = {k for r in user for k in TABLE_SUPERSEDES.get(r.kind, ())}
     for r in reqs:
-        if r.provenance in ("USER_CONFIRMED", "AI_INFERRED") or r.status not in ("ACCEPTED", "SUPERSEDED"):
+        if r.provenance in ("USER_CONFIRMED", "AI_INFERRED", "MODEL_INFERRED") or r.status not in ("ACCEPTED", "SUPERSEDED"):
             continue
         hit = (r.kind in COLUMN_KINDS and (r.spec.get("target") or "").upper() in user_targets) or r.kind in superseded_kinds
         r.status = "SUPERSEDED" if hit else "ACCEPTED"
@@ -200,7 +200,7 @@ def build_spec(db: Session, run: QARun) -> dict:
         ai_notes = [
             r.description
             for r in reqs
-            if r.provenance == "AI_INFERRED" and r.status == "PROPOSED" and (r.spec.get("target") or "").upper() == T
+            if r.provenance in ("AI_INFERRED", "MODEL_INFERRED") and r.status == "PROPOSED" and (r.spec.get("target") or "").upper() == T
         ]
         jira_rule = next(
             (r for r in reqs if r.status == "SUPERSEDED" and r.kind in COLUMN_KINDS and (r.spec.get("target") or "").upper() == T), None
@@ -319,7 +319,7 @@ def build_spec(db: Session, run: QARun) -> dict:
     other_notes = [
         {"id": r.id, "description": r.description, "evidence": r.evidence}
         for r in reqs
-        if r.provenance == "AI_INFERRED" and r.status == "PROPOSED" and not r.spec.get("target")
+        if r.provenance in ("AI_INFERRED", "MODEL_INFERRED") and r.status == "PROPOSED" and not r.spec.get("target")
     ]
     ready = not open_items
     return {
@@ -366,7 +366,7 @@ def sql_state(db: Session, run: QARun, ready: bool) -> dict:
     if not v:
         return {"state": "READY_TO_GENERATE" if ready else "WAITING_FOR_REQUIREMENTS", "version": None}
     outdated = v.requirements_basis != requirements_basis(db, run.id)
-    generated = v.origin == "AI_GENERATED" and v.requirements_basis is not None
+    generated = v.origin in ("GENERATED", "AI_GENERATED") and v.requirements_basis is not None
     state = (
         "CURRENT" if not outdated else "WAITING_FOR_REQUIREMENTS" if not ready else "WILL_REGENERATE" if generated else "MANUAL_OUTDATED"
     )
@@ -391,7 +391,7 @@ def sync_sql(db: Session, run: QARun, actor: str, force: bool = False) -> dict:
     if cur and not force:
         if cur.requirements_basis == basis:
             return {"generated": False, "ready": True, "version": cur.version, "reason": "SQL is already up to date"}
-        if not (cur.origin == "AI_GENERATED" and cur.requirements_basis is not None):
+        if not (cur.origin in ("GENERATED", "AI_GENERATED") and cur.requirements_basis is not None):
             return {
                 "generated": False,
                 "ready": True,
@@ -469,7 +469,11 @@ def edit_column(
     target = known[target.upper()]
     q, srcs, agg, precision = _check_expression(expression, ctx)
     T = target.upper()
-    previous = [r for r in reqs if r.kind in COLUMN_KINDS and (r.spec.get("target") or "").upper() == T and r.provenance != "AI_INFERRED"]
+    previous = [
+        r
+        for r in reqs
+        if r.kind in COLUMN_KINDS and (r.spec.get("target") or "").upper() == T and r.provenance not in ("AI_INFERRED", "MODEL_INFERRED")
+    ]
     orig = next((r for r in previous if r.provenance != "USER_CONFIRMED"), None)
     group_by = []
     if agg:

@@ -30,8 +30,9 @@ export default function App() {
               <dd title={meta.jira_site || ''}><span className="dot" style={{ background: meta.jira_mode === 'mock' ? '#9aa1b2' : '#1f9d55' }} />
                 {meta.jira_mode === 'mock' ? 'Sample tickets' : 'Jira Cloud'}</dd>
               <dt>AI</dt>
-              <dd><span className="dot" style={{ background: meta.llm_mode === 'mock' ? '#9aa1b2' : '#1f9d55' }} />
-                {meta.llm_mode === 'mock' ? 'Offline helper' : meta.llm_mode}</dd>
+              <dd title={meta.ai_mode === 'with_ai' ? `With AI (${meta.ai_model}); Python models as the fallback` : 'Without AI: Python models on this machine'}>
+                <span className="dot" style={{ background: meta.ai_mode === 'with_ai' ? '#b78cf5' : '#66c6a6' }} />
+                {meta.ai_mode === 'with_ai' ? 'On' : 'Off · Python models'}</dd>
             </dl>
             <div className="user-row"><Avatar name={meta.user} /><div><div className="name">{meta.user}</div><div className="tiny muted">{meta.role}</div></div></div>
           </div>}

@@ -77,7 +77,7 @@ def patch_requirement(run_id: str, req_id: str, body: ReqPatch, db: DB, p: Analy
     if body.spec is not None and body.spec != r.spec:
         changed["spec"] = (r.spec, body.spec)
         r.spec, r.provenance = body.spec, "USER_CONFIRMED"
-    if body.status == "ACCEPTED" and r.provenance == "AI_INFERRED":
+    if body.status == "ACCEPTED" and r.provenance in ("AI_INFERRED", "MODEL_INFERRED"):
         r.provenance = "USER_CONFIRMED"
     r.version += 1
     audit(db, p.user, "REQUIREMENT_UPDATED", run_id, "REQUIREMENT", req_id, changes=changed)

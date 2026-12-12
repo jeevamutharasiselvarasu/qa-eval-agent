@@ -54,7 +54,7 @@ def save_version(
     cur = current_version(db, run_id)
     if cur and cur.content_hash == h:
         return cur
-    if origin == "USER_WRITTEN" and cur and cur.origin in ("AI_GENERATED", "AI_EDITED", "USER_EDITED_AI") and cur.mode == mode:
+    if origin == "USER_WRITTEN" and cur and cur.origin in ("GENERATED", "AI_GENERATED", "AI_EDITED", "USER_EDITED_AI") and cur.mode == mode:
         origin = "USER_EDITED_AI"
     defn = TransformationDefinition(
         t.id, run_id, mode, {a: Path(d.parquet_path) for a, d in actual_inputs(db, run_id).items()}, code=code, visual_spec=visual_spec
@@ -295,7 +295,7 @@ def ai_generate(db: Session, run: QARun, mode: str, instruction: str, actor: str
             "VISUAL",
             "",
             ctx["visual_spec"],
-            "AI_GENERATED",
+            "GENERATED",
             actor,
             "Draft from accepted mappings. " + " ".join(ctx["assumptions"]),
         )
@@ -303,29 +303,45 @@ def ai_generate(db: Session, run: QARun, mode: str, instruction: str, actor: str
     cur = current_version(db, run.id)
     if instruction and cur and cur.mode == mode:
         ctx["current_code"] = cur.code
-    llm = get_llm()
+    llm = get_llm(db)
     out, ms, err = timed(llm.generate_code, mode, ctx, instruction)
-    db.add(LLMCall(run_id=run.id, purpose=f"GENERATE_{mode}", provider=llm.name, ok=err is None, latency_ms=ms, error=err))
+    used_ai = bool(instruction.strip()) and llm.remote
+    db.add(
+        LLMCall(
+            run_id=run.id, purpose=f"GENERATE_{mode}", provider=llm.name if used_ai else "python", ok=err is None, latency_ms=ms, error=err
+        )
+    )
     if err:
-        raise ValueError(f"AI generation failed: {err}")
-    origin = "AI_EDITED" if instruction and ctx.get("current_code") else "AI_GENERATED"
+        raise ValueError(f"Generation failed: {err}" if not used_ai else f"AI generation failed: {err}")
+    # the compiler builds a version from the requirements (no AI); a written instruction is applied by the AI
+    origin = ("AI_EDITED" if ctx.get("current_code") else "AI_GENERATED") if used_ai else "GENERATED"
     return save_version(db, run.id, mode, out.code, None, origin, actor, (out.explanation or "")[:2000])
 
 
-def ai_explain(db: Session, run: QARun, mode: str, code: str) -> str:
-    llm = get_llm()
+def ai_explain(db: Session, run: QARun, mode: str, code: str) -> dict:
+    llm = get_llm(db)
     out, ms, err = timed(llm.explain_code, mode, code, {})
-    db.add(LLMCall(run_id=run.id, purpose="EXPLAIN", provider=llm.name, ok=err is None, latency_ms=ms, error=err))
+    provider = _provider(llm)
+    db.add(LLMCall(run_id=run.id, purpose="EXPLAIN", provider=provider, ok=err is None, latency_ms=ms, error=err))
     if err:
         raise ValueError(err)
-    return out.explanation
+    return {"explanation": out.explanation, "provider": provider}
+
+
+def _provider(llm) -> str:
+    """'python' when the Python models answered (including the fallback of With AI), else 'ai'."""
+    if getattr(llm, "fallbacks", None):
+        return "python"
+    return "ai" if llm.remote else "python"
 
 
 def ai_fix(db: Session, run: QARun, mode: str, code: str, error: str) -> dict:
-    llm = get_llm()
-    ctx = {"known_columns": sorted({c["name"] for d in actual_inputs(db, run.id).values() for c in d.columns})}
+    llm = get_llm(db)
+    inputs = actual_inputs(db, run.id)
+    ctx = {"known_columns": sorted({c["name"] for d in inputs.values() for c in d.columns}), "known_tables": sorted(inputs)}
     out, ms, err = timed(llm.fix_code, mode, code, error, ctx)
-    db.add(LLMCall(run_id=run.id, purpose="FIX", provider=llm.name, ok=err is None, latency_ms=ms, error=err))
+    provider = _provider(llm)
+    db.add(LLMCall(run_id=run.id, purpose="FIX", provider=provider, ok=err is None, latency_ms=ms, error=err))
     if err:
         raise ValueError(err)
-    return {"code": out.code, "explanation": out.explanation, "provider": llm.name}
+    return {"code": out.code, "explanation": out.explanation, "provider": provider}

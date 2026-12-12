@@ -14,7 +14,8 @@ invented) and produce the same report in Excel, HTML (printable to PDF), JSON an
 > implemented, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Everything runs locally with **Python** and **Node.js**, and no Docker is needed. By default it uses a local SQLite
-database plus built-in sample Jira tickets and an offline AI helper, so **no accounts or credentials are needed** to try it.
+database plus built-in sample Jira tickets, and it runs **without AI** (Python models on this machine), so **no accounts or credentials are needed** to try it.
+An AI model can be switched on later on the Settings page (section 4e).
 
 ---
 
@@ -472,6 +473,35 @@ IT approval first.
 
 ---
 
+## 4e. With AI or without AI (Settings → AI)
+
+The tool works fully in both modes. Choose on **Settings → AI** (admin only). The sidebar shows the current mode.
+
+- **Without AI** (default): Python models on this machine. Nothing is sent outside and the same input always
+  gives the same answer.
+- **With AI**: an OpenAI-compatible model (OpenAI, Azure OpenAI or a model server on this machine such as
+  `http://localhost:11434/v1`) helps with the parts below. The Python models stay as the fallback: if the AI
+  call fails, the Python answer is used and the screen says which one answered.
+
+| Feature | Without AI | With AI |
+|---|---|---|
+| Rules from the Jira ticket and attachments | Rule parser + a Python rule classifier (learns from the rules you confirm) | Rule parser + AI suggestions |
+| First SQL version from the requirements | SQL compiler | SQL compiler (never AI) |
+| Changing the SQL from a written instruction | Not available (use the Visual builder or edit the code) | AI |
+| Explain the SQL | Python SQL explainer | AI |
+| Fix the SQL after an error | Python fixer (misspelt names, grouping, brackets) | AI |
+| Failure analysis | Python value patterns + verified root cause | AI + Python value patterns + verified root cause |
+| Column suggestions, test cases, pass/fail, defects, dev code check | Python, rules and checks | Same (AI is not used) |
+
+Suggestions are always marked: **Model** (Python) or **AI**, and nothing becomes a rule until you accept it.
+Pass/fail is always decided by the checks, never by AI.
+
+To switch AI on: choose **With AI**, enter the API address, model and key, press **Test connection**, then
+**Save**. The key is encrypted and never sent back to the browser. `http://` is accepted only for a model server
+on this machine. Record values are sent to the AI only when **Send sample record values** is ticked; leave it off
+unless your IT team approved that provider for client data. Without a saved setting, the `.env` values
+`LLM_MODE`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` and `LLM_ALLOW_DATA_SAMPLES` are used (section 5).
+
 ## 5. Configuration (optional)
 
 Settings come from a **`.env` file in the project root** (the `s2t-qa-agent` folder), which the backend reads at start-up.
@@ -494,7 +524,7 @@ cp .env.example .env
 | Setting | Default | What it does |
 |---|---|---|
 | `JIRA_MODE` | `mock` | Fallback when nothing is saved on the Settings page. `cloud` reads from your Jira Cloud site. Also set `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` (create a token at id.atlassian.com → Security → API tokens). |
-| `LLM_MODE` | `mock` | `openai` uses a real model through any OpenAI-compatible API. Also set `LLM_API_KEY`, and optionally `LLM_BASE_URL` and `LLM_MODEL`. |
+| `LLM_MODE` | `mock` | Fallback when nothing is saved on Settings → AI. `mock` = without AI (Python models); `openai` = with AI through any OpenAI-compatible API. Also set `LLM_API_KEY`, and optionally `LLM_BASE_URL` and `LLM_MODEL`. |
 | `LLM_ALLOW_DATA_SAMPLES` | `false` | Keep `false` so record samples are never sent to an external model. |
 | `DATABASE_URL` | *(empty → SQLite)* | Optional PostgreSQL, e.g. `postgresql+psycopg://user:password@localhost:5432/qa_agent`. Create the database first; tables are created automatically. |
 | `QA_SECRET_KEY` | *(auto-generated)* | Fernet key used to encrypt the Jira token saved on the Settings page. Set it to keep the same key across machines. |
@@ -523,7 +553,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 476 passed (478 with a PostgreSQL test server)
+.\.venv\Scripts\python -m pytest -q                      :: everything: 487 passed (489 with a PostgreSQL test server)
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -535,7 +565,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 102 passed
+npm test              :: 106 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

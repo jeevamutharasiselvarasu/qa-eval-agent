@@ -239,7 +239,7 @@ def transformation_explain(run_id: str, body: CodeBody, db: DB, p: Viewer):
     code = body.code
     if body.mode == "VISUAL":
         code = wf(compile_visual, body.visual_spec or {})
-    return {"explanation": wf(studio.ai_explain, db, run, "SQL" if body.mode == "VISUAL" else body.mode, code)}
+    return wf(studio.ai_explain, db, run, "SQL" if body.mode == "VISUAL" else body.mode, code)
 
 
 @router.post("/runs/{run_id}/transformations/fix")

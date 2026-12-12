@@ -249,7 +249,7 @@ export default function Requirements() {
                     {c.rule ? <div className="mono small">{c.rule}</div> : <span className="small" style={{ color: 'var(--fail)' }}>No rule</span>}
                     {c.summary && <div className="tiny muted">{c.summary}</div>}
                     {c.default_when_unmatched != null && <div className="tiny muted">No match → {String(c.default_when_unmatched)}</div>}
-                    {c.ai_notes.map(n => <div key={n} className="tiny" style={{ color: '#7c3aed' }}>AI note: {n}</div>)}
+                    {c.ai_notes.map(n => <div key={n} className="tiny" style={{ color: 'var(--accent-ink)' }}>Suggestion (not used until you confirm it): {n}</div>)}
                   </td>
                   <td className="nowrap"><Badge s={c.origin}>{ORIGIN_LABEL[c.origin]}</Badge>
                     {c.ac_id && <div className="tiny muted mono mt-s">{c.ac_id}</div>}</td>
@@ -319,7 +319,7 @@ export default function Requirements() {
           </details>
         )}
         {warn?.warnings?.length > 0 && <div className="col gap-s mt">{warn.warnings.map(w => <Alert key={w} kind="warn"><ShieldAlert size={13} /> {w}</Alert>)}</div>}
-        {spec?.other_notes?.length > 0 && <div className="tiny muted mt">AI notes (informational): {spec.other_notes.map(n => n.description).join(' · ')}</div>}
+        {spec?.other_notes?.length > 0 && <div className="tiny muted mt">Suggestions from the {meta?.ai_mode === 'with_ai' ? 'AI and the Python models' : 'Python models'} (informational): {spec.other_notes.map(n => n.description).join(' · ')}</div>}
       </Card>
 
       {editCol && <ColumnEditor col={editCol} spec={spec} onClose={() => setEditCol(null)} onSaved={savedToast} />}
