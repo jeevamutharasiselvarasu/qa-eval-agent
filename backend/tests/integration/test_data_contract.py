@@ -109,7 +109,12 @@ def test_standalone_contract_from_a_create_table_script(client):
     assert by[C("CREDIT_LIMIT fits DECIMAL(9,2) (at most 7 digit(s) before the decimal point)")]["status"] == "PASS"
     # the primary key is already tested by the configured key (C011 twice): no second test
     assert not any(t["validation"]["type"] == "KEY_UNIQUE" for t in con)
-    assert res[next(t["id"] for t in tcs if t["title"] == "Verify that the key is unique in the target.")]["status"] == "FAIL"
+    assert (
+        res[next(t["id"] for t in tcs if t["title"].startswith("Verify that the key ") and "is unique in the target" in t["title"])][
+            "status"
+        ]
+        == "FAIL"
+    )
 
 
 def test_bad_contract_files_are_refused_with_the_reason(client):

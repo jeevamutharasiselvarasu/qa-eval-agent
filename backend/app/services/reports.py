@@ -30,6 +30,7 @@ from ..models import (
 )
 from . import coverage as coverage_svc
 from .approvals import approval_state
+from .keys import describe, key_pairs
 from .report_render import render_html, render_xlsx
 from .validation import CheckError, compare_targets
 
@@ -529,6 +530,7 @@ def collect(db: Session, run: QARun, execution_ids: list[str] | None = None) -> 
         "status": comparison.get("status"),
         "message": comparison.get("message", ""),
         "keys": comparison.get("keys") or [],
+        "key_text": describe(key_pairs(db, run)) if (comparison.get("keys") or key_pairs(db, run)) else "",
         "expected_records": rec.get("expected"),
         "target_records": rec.get("target"),
         "matched_records": rec.get("matched_keys"),

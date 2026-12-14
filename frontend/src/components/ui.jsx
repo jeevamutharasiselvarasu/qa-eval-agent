@@ -232,6 +232,20 @@ export function ModeBadge({ run }) {
 }
 
 /** Which engine answered: the AI, or the Python models on this machine. */
+/** A key shown as pairs with the table on each side: target table.column ↔ source table.column. */
+export function KeyPairs({ pairs = [] }) {
+  if (!pairs.length) return null
+  return (
+    <span className="keypairs">{pairs.map((p, i) => (
+      <span key={`${p.target}-${i}`} className="keypair">
+        {i > 0 && <span className="muted"> + </span>}
+        <span className="kp-side"><span className="kp-role">Target</span><span className="mono">{p.target_table ? <><b>{p.target_table}</b>.</> : null}{p.target}</span></span>
+        <span className="muted" aria-label="matched with"> ↔ </span>
+        <span className="kp-side"><span className="kp-role">Source</span><span className="mono">{p.source ? <>{p.source_table ? <><b>{p.source_table}</b>.</> : null}{p.source}</> : <span className="muted">no source column</span>}</span></span>
+      </span>))}</span>
+  )
+}
+
 export function EngineBadge({ p }) {
   return p === 'ai'
     ? <Badge s="AI_INFERRED" title="Answered by the AI model">AI</Badge>

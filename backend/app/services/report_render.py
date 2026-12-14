@@ -184,13 +184,16 @@ def dev_check_rows(dv: dict | None) -> list[dict]:
     return out
 
 
-def config_rows(cfg: dict | None) -> list[dict]:
+def config_rows(cfg: dict | None, key_text: str = "") -> list[dict]:
     """The saved standalone configuration as readable setting/value rows."""
     if not cfg:
         return []
     rows = [
         {"setting": "Source file", "value": ", ".join(cfg.get("sources") or [])},
-        {"setting": "Key", "value": ", ".join(f"{k['target']} ↔ {k['source']}" for k in cfg.get("keys") or []) or "none"},
+        {
+            "setting": "Key",
+            "value": key_text or ", ".join(f"target {k['target']} ↔ source {k['source']}" for k in cfg.get("keys") or []) or "none",
+        },
     ]
     for p in cfg.get("columns") or []:
         opts = [p.get("compare", "AUTO").lower()]
@@ -241,7 +244,7 @@ def comparison_text(data: dict) -> str:
         return cmp_.get("message") or "The column comparison was not run."
     cols = cmp_.get("columns") or []
     n = cmp_.get("total_differences", 0)
-    keys = ", ".join(cmp_.get("keys") or [])
+    keys = (data.get("data_comparison") or {}).get("key_text") or ", ".join(cmp_.get("keys") or [])
     compared = cols[0]["compared"] if cols else 0
     text = (
         f"The expected data was compared with the target file on {compared} record(s) matched by {keys}, "
@@ -366,7 +369,7 @@ def html_context(data: dict, generated_at: datetime | None = None) -> dict:
         "sc": data.get("schema_comparison")
         or {"basis": "", "rows": [], "matched": 0, "missing": [], "additional": [], "type_differences": []},
         "failures_analysed": [{**f, "status": status_of.get(f["test_case_id"], "FAIL")} for f in data.get("failure_analysis") or []],
-        "config_rows": config_rows(data.get("configuration")),
+        "config_rows": config_rows(data.get("configuration"), (data.get("data_comparison") or {}).get("key_text", "")),
         "dc": data.get("data_comparison") or {"status": "NOT_RUN", "message": "Record comparison was not run."},
         "file_rows": data.get("file_validation") or [],
         "coverage_rows": coverage_rows(data),
@@ -722,7 +725,12 @@ def render_xlsx(data: dict, path: Path, generated_at: datetime | None = None) ->
             ],
         )
     else:
-        _sheet(wb, "Configuration", config_rows(data.get("configuration")), [("setting", "Setting"), ("value", "Value")])
+        _sheet(
+            wb,
+            "Configuration",
+            config_rows(data.get("configuration"), (data.get("data_comparison") or {}).get("key_text", "")),
+            [("setting", "Setting"), ("value", "Value")],
+        )
     if data.get("dev_check"):
         _sheet(wb, "Dev code check", dev_check_rows(data["dev_check"]), [("setting", "Item"), ("value", "Value")])
         _sheet(

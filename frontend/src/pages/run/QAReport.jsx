@@ -40,7 +40,7 @@ export default function QAReport({ refreshKey = 0 }) {
               <a className="btn sm ghost" href={`/api/reports/${r.id}/download/html?inline=true`} target="_blank" rel="noreferrer"><ExternalLink size={13} />Open</a>
             </div></td></tr>))}</tbody></table></div>}
       </Card>
-      {dc.status === 'OK' && <Card title="Data comparison" sub={`Records matched on ${(dc.keys || []).join(' + ')}: ${dc.expected_records} expected, ${dc.target_records} in the target.`}>
+      {dc.status === 'OK' && <Card title="Data comparison" sub={`Records matched on ${dc.key_text || (dc.keys || []).join(' + ')}: ${dc.expected_records} expected, ${dc.target_records} in the target.`}>
         <div className="grid g4">
           {[['Matched records', dc.matched_records], ['Missing target records', dc.missing_target_records], ['Additional target records', dc.additional_target_records],
             ['Duplicate keys in target', dc.duplicate_keys_in_target], ['Duplicate rows in target', dc.duplicate_rows_in_target],

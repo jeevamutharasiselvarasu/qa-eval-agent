@@ -117,7 +117,7 @@ def test_standalone_synthetic_data_recreates_the_missing_situations_and_runs(cli
     assert "SKIPPED" not in statuses and "ERROR" not in statuses
     by = {core(r["title"]): r["status"] for r in ex["results"]}
     assert all(v == "PASS" for t, v in by.items() if t.endswith("for every matched record"))  # target = source
-    assert by[C("Key is unique in the target")] == "FAIL"  # the planted duplicate key is found
+    assert by[C("Key CUST_ID is unique in the target (customer_dim_target)")] == "FAIL"  # the planted duplicate key is found
 
 
 def _sales_run(client):

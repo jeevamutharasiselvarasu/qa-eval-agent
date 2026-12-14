@@ -32,6 +32,7 @@ from ..core.common import audit, run_dir, set_state, sha256_obj
 from ..models import Dataset, DatasetProfile, QARun, TestCase
 from . import testcase_text
 from .contract import blank_is_null
+from .keys import table_name
 from .pymodels import best_match
 from .validation import TYPES, _family, key_expr
 
@@ -287,7 +288,8 @@ def _suggest(db: Session, run: QARun, alias: str, src: Dataset, target: Dataset)
         if tc_:
             keys = [{"target": tc_, "source": sk}]
             notes.append(
-                f"Suggested key {tc_} ↔ {sk} ({why}; unique and non-null in the source). Confirm it is the business key: "
+                f"Suggested key: target {table_name(target)}.{tc_} ↔ source {table_name(src)}.{sk} ({why}; unique and non-null in the "
+                "source). Confirm it is the business key: "
                 "uniqueness is only checked for columns configured as the key."
             )
             break
@@ -497,8 +499,14 @@ def normalize(db: Session, run: QARun, cfg: dict) -> dict:
         c = scol(ref, f"Column pair for {p.get('target')}")
         if not t or not c:
             continue
+        key_src = next((k["source"] for k in keys if k["target"].upper() == t.upper()), None)
+        if key_src is not None and key_src.upper() == c.upper():
+            continue  # the same pair as the key: the key already compares these two columns
+        if key_src is not None:
+            errs.append(f"{t} is a key column paired with {key_src}, but its column pair uses {c}: use one source column for it")
+            continue
         if t.upper() in seen:
-            errs.append(f"Target column {t} is paired more than once (or is also a key column)")
+            errs.append(f"Target column {t} is paired more than once")
             continue
         seen.add(t.upper())
         cmp_ = str(p.get("compare") or "AUTO").upper()
@@ -988,7 +996,7 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
     b.add(
         "REC",
         "NEGATIVE",
-        "Key is unique in the target",
+        f"Key {' + '.join(tkeys)} is unique in the target ({table_name(target)})" if tkeys else "Key is unique in the target",
         {"type": "KEY_UNIQUE", "table": "actual", "columns": tkeys or ["?"]},
         expected="0 duplicate keys",
         severity="CRITICAL",
@@ -998,7 +1006,12 @@ def generate(db: Session, run: QARun, actor: str) -> list[TestCase]:
     b.add(
         "REC",
         "NEGATIVE",
-        "Key is unique in the source, so records match one-to-one",
+        (
+            f"Key {' + '.join(k['source'] for k in keys)} is unique in the source ({table_name(next(iter(sources.values()), None))}), "
+            "so records match one-to-one"
+            if keys
+            else "Key is unique in the source, so records match one-to-one"
+        ),
         {"type": "KEY_UNIQUE", "table": "expected", "columns": tkeys or ["?"]},
         expected="0 duplicate keys",
         priority="P1",

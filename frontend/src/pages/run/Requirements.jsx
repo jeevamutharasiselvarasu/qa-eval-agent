@@ -5,7 +5,7 @@ import { api } from '../../api.js'
 import Attachments from '../../components/Attachments.jsx'
 import { useRun } from '../RunWorkspace.jsx'
 import StepNav from './StepNav.jsx'
-import { Alert, Badge, Btn, Card, Empty, Loading, Modal, useAction, useLoad } from '../../components/ui.jsx'
+import { KeyPairs, Alert, Badge, Btn, Card, Empty, Loading, Modal, useAction, useLoad } from '../../components/ui.jsx'
 
 const STATE_LABEL = { CLEAR: 'Clear', MISSING: 'Missing', SUGGESTED: 'Confirm', QUESTION: 'Question', INVALID: 'Fix rule' }
 const ORIGIN_LABEL = { JIRA: 'Jira', EDITED: 'Edited', SUGGESTED: 'Suggested', NONE: '—' }
@@ -100,10 +100,14 @@ function TableEditor({ spec, onClose, onSaved }) {
     <Modal title="Table rules" onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
       <Btn className="primary" busy={busy === 's'} onClick={save}>Save rules</Btn></>}>
-      <h4 className="row gap-s mb"><KeyRound size={14} />Business key <span className="tiny muted">(the column(s) that identify one target record)</span></h4>
-      <div className="row wrap gap-l mb">{targets.map(c => (
+      <h4 className="row gap-s"><KeyRound size={14} />Business key</h4>
+      <div className="tiny muted mb">The column(s) of the target table{t.target_table ? <> <b className="mono">{t.target_table}</b></> : ''} that identify one record. The source column each comes from is shown next to it.</div>
+      <div className="row wrap gap-l mb">{targets.map(c => {
+        const src = spec.columns.find(x => x.target === c)?.source_columns || []
+        return (
         <label key={c} className="row gap-s small"><input type="checkbox" checked={key.includes(c)}
-          onChange={e => { touch('key'); setKey(k => e.target.checked ? [...k, c] : k.filter(x => x !== c)) }} /><span className="mono">{c}</span></label>))}</div>
+          onChange={e => { touch('key'); setKey(k => e.target.checked ? [...k, c] : k.filter(x => x !== c)) }} />
+          <span className="mono">{t.target_table ? `${t.target_table}.` : ''}{c}</span>{src.length > 0 && <span className="tiny muted mono">↔ {src.join(', ')}</span>}</label>)})}</div>
 
       <h4 className="row gap-s mb mt"><Link2 size={14} />Joins between the sources</h4>
       {joins.map((j, i) => (
@@ -269,7 +273,7 @@ export default function Requirements() {
         <Card title="Table rules" sub="Rules that apply to the whole target, not one column." actions={<button className="btn" onClick={() => setEditTable(true)} disabled={!spec.sources.length}><Pencil size={13} />Edit</button>}>
           <div className="kv">
             <dt><KeyRound size={13} /> Business key</dt>
-            <dd>{spec.table.key.length ? <>{spec.table.key.map(k => <span key={k} className="chip mono">{k}</span>)} <Badge s={spec.table.key_origin}>{ORIGIN_LABEL[spec.table.key_origin]}</Badge></> : <span style={{ color: 'var(--fail)' }}>Not set</span>}</dd>
+            <dd>{spec.table.key.length ? <><KeyPairs pairs={spec.table.key_pairs || spec.table.key.map(k => ({ target: k }))} /> <Badge s={spec.table.key_origin}>{ORIGIN_LABEL[spec.table.key_origin]}</Badge></> : <span style={{ color: 'var(--fail)' }}>Not set</span>}</dd>
             <dt><Link2 size={13} /> Join</dt>
             <dd>{spec.table.joins.length ? spec.table.joins.map(j => <div key={j.id} className="mono small">{j.expression} {j.status !== 'ACCEPTED' && <Badge s="PROPOSED">check</Badge>}</div>) : <span className="muted">None</span>}</dd>
             <dt><Filter size={13} /> Row filter</dt>

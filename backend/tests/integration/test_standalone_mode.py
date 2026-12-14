@@ -146,7 +146,7 @@ def test_standalone_flow_finds_every_planted_defect_without_jira(client, no_jira
     by_title = {core(t["title"]): res[t["id"]] for t in tcs if t["id"] in res}
     assert by_title[C("No source record is missing from the target")]["status"] == "FAIL"  # C009
     assert by_title[C("Target contains no additional records")]["status"] == "FAIL"  # C011
-    assert by_title[C("Key is unique in the target")]["status"] == "FAIL"  # C011 twice
+    assert by_title[C("Key CUST_ID is unique in the target (customer_dim_target)")]["status"] == "FAIL"  # C011 twice
     assert by_title[C("CREDIT_LIMIT equals the source column CREDIT_LIMIT for every matched record")]["metrics"]["mismatches"] == 2
     assert by_title[C("FIRST_NAME equals the source column FIRST_NAME for every matched record")]["status"] == "FAIL"  # 'Anita '
     assert by_title[C("Every configured target column is present in the target file")]["status"] == "PASS"
@@ -627,3 +627,36 @@ def test_a_saved_configuration_is_offered_for_files_with_the_same_layout(client)
     _upload(client, rid3, "sources", "customers_source.csv")
     _upload(client, rid3, "target", "t.csv", b"A,B\n1,2\n")
     assert client.get(f"/api/runs/{rid3}/standalone/config").json().get("reuse") is None
+
+
+def test_the_same_file_as_source_and_target_with_another_key_column_saves(client):
+    """Changing the key to a column that is also in the column pairs used to fail with 'paired more than once'."""
+    rid = _new(client, "Same file both sides")
+    _upload(client, rid, "sources", "customers_source.csv")
+    _upload(client, rid, "target", "customers_source.csv")
+    assert client.post(f"/api/runs/{rid}/profile").status_code == 200
+    cfg, _ = _suggested(client, rid)
+    assert cfg["keys"] == [{"target": "CUSTOMER_ID", "source": "CUSTOMER_ID"}]
+    cfg["keys"] = [{"target": "EMAIL", "source": "EMAIL"}]  # EMAIL stays in the column pairs too
+    saved = _save(client, rid, cfg)["config"]
+    assert saved["keys"] == [{"target": "EMAIL", "source": "EMAIL"}]
+    assert "EMAIL" not in [c["target"] for c in saved["columns"]]
+    # a key whose pair points at another source column is still refused, with a clear message
+    bad = {**cfg, "columns": [*cfg["columns"], {"target": "EMAIL", "source": "customers_source.SEGMENT"}]}
+    r = client.put(f"/api/runs/{rid}/standalone/config", json=bad)
+    assert r.status_code == 400 and "EMAIL is a key column paired with EMAIL" in r.text, r.text
+    # the old key column gets its pair back (the Configure page does this when the key changes); then all tests pass
+    cfg["columns"] = [*cfg["columns"], {"target": "CUSTOMER_ID", "source": "customers_source.CUSTOMER_ID"}]
+    _save(client, rid, cfg)
+    ex = _run(client, rid)
+    assert ex["summary"]["FAIL"] == 0, [(r["title"], r["actual"]) for r in ex["results"] if r["status"] == "FAIL"]
+
+
+def test_the_suggested_key_and_the_key_tests_name_the_target_and_source_tables(client):
+    rid = _standalone_run(client)
+    cfg, notes = _suggested(client, rid)
+    assert any("target customer_dim_target.CUST_ID ↔ source customers_source.CUSTOMER_ID" in n for n in notes), notes
+    _save(client, rid, cfg)
+    titles = [t["title"] for t in client.get(f"/api/runs/{rid}/test-cases").json()["test_cases"]]
+    assert any("CUST_ID is unique in the target (customer_dim_target)" in t for t in titles)
+    assert any("CUSTOMER_ID is unique in the source (customers_source)" in t for t in titles)

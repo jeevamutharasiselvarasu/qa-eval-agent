@@ -132,3 +132,13 @@ def test_missing_rule_is_an_open_item_until_the_user_writes_it(client):
     assert any(i["ref"] == "SEGMENT" for i in spec["open_items"])
     r = client.put(f"/api/runs/{rid}/target-spec/columns/SEGMENT", json={"expression": seg["rule"]})
     assert r.status_code == 200 and _col(r.json()["spec"], "SEGMENT")["state"] == "CLEAR"
+
+
+def test_the_business_key_names_the_target_and_source_table_of_each_column(client):
+    rid = _run(client)
+    spec = client.get(f"/api/runs/{rid}/target-spec").json()
+    assert spec["table"]["key"] == ["CUSTOMER_ID"]
+    assert spec["table"]["target_table"] == "customer_master_target"
+    assert spec["table"]["key_pairs"] == [
+        {"target": "CUSTOMER_ID", "target_table": "customer_master_target", "source": "CUSTOMER_ID", "source_table": "customers"}
+    ]

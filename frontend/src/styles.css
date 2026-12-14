@@ -454,3 +454,9 @@ table.t td { padding: 10px; }
 
 /* a suggested column pair that needs a check */
 .cfg-table tr.row-check td { background: color-mix(in srgb, var(--blocked) 8%, transparent); }
+
+/* a key shown with the table on each side */
+.keypairs { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.keypair { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.kp-side { display: inline-flex; gap: 4px; align-items: center; background: var(--surface-2, #f3f5f9); border-radius: 6px; padding: 2px 6px; }
+.kp-role { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted, #6b7280); }

@@ -111,6 +111,7 @@ export default function Configure() {
   const base = sources[0]
   const srcOptions = base.columns.map(c => [`${base.alias}.${c.name}`, c.name])
   const tcols = target.columns.map(c => c.name)
+  const tTable = target.filename.replace(/\.[^.]+$/, '')  // the target file as a table: its name without the extension
   const keyTargets = new Set(cfg.keys.map(k => k.target.toUpperCase()))
   const pairOf = (t) => cfg.columns.find(p => p.target.toUpperCase() === t.toUpperCase())
   const setPair = (t, patch) => {
@@ -119,6 +120,26 @@ export default function Configure() {
     const mine = 'source' in patch ? { suggested_by: undefined, confidence: undefined, alternatives: undefined } : {}  // a source picked by hand needs no check
     if (cur) set({ columns: cfg.columns.map(p => p === cur ? { ...p, ...mine, ...patch } : p) })
     else set({ columns: [...cfg.columns, { target: t, source: '', compare: 'AUTO', tolerance: 0, trim: false, case_insensitive: false, ...patch }] })
+  }
+  // the key and the column pairs never overlap: a column that becomes a key leaves the pairs (its source becomes the key's
+  // source), and a column that stops being a key gets its pair back
+  const srcName = (ref) => (ref || '').split('.').slice(1).join('.') || ref
+  const setKeys = (keys) => {
+    const now = new Set(keys.map(k => k.target.toUpperCase()))
+    const columns = cfg.columns.filter(p => !now.has(p.target.toUpperCase()))
+    for (const k of cfg.keys) {
+      const t = k.target.toUpperCase()
+      if (!now.has(t) && !columns.some(p => p.target.toUpperCase() === t)) {
+        columns.push({ target: k.target, source: `${base.alias}.${k.source}`, compare: 'AUTO', tolerance: 0, trim: false, case_insensitive: false })
+      }
+    }
+    set({ keys, columns })
+  }
+  const keyTarget = (i, target) => {
+    const pair = pairOf(target)
+    const same = base.columns.find(c => c.name.toUpperCase() === target.toUpperCase())
+    const source = pair?.source ? srcName(pair.source) : same ? same.name : cfg.keys[i].source
+    setKeys(cfg.keys.map((x, j) => j === i ? { target, source } : x))
   }
   const toggleIn = (list, v, on) => on ? [...new Set([...(list || []), v])] : (list || []).filter(x => x !== v)
   const save = () => act('save', async () => {
@@ -189,18 +210,20 @@ export default function Configure() {
       </Card>
 
       <Card title={<span className="row gap-s"><KeyRound size={16} />Records: key</span>}
-        sub={<>The key matches a target record to its source record in <span className="mono">{base.filename}</span>. Uniqueness is only checked for the key you configure.</>}>
+        sub={<>The key matches a record of the target table <span className="mono">{tTable}</span> ({target.filename}) to its record in the source table <span className="mono">{base.alias}</span> ({base.filename}). Uniqueness is only checked for the key you configure.</>}>
         <div className="small"><b>Key</b> <span className="muted">(add more columns for a composite key)</span></div>
         {cfg.keys.map((k, i) => (
           <div key={i} className="row wrap gap-s mt-s">
-            <select value={k.target} aria-label={`Key ${i + 1} target`} onChange={e => set({ keys: cfg.keys.map((x, j) => j === i ? { ...x, target: e.target.value } : x) })}>
+            <span className="kp-role">Target</span><span className="mono small"><b>{tTable}</b>.</span>
+            <select value={k.target} aria-label={`Key ${i + 1} target`} onChange={e => keyTarget(i, e.target.value)}>
               {tcols.map(c => <option key={c}>{c}</option>)}</select>
-            <span className="muted">↔ source</span>
+            <span className="muted">↔</span>
+            <span className="kp-role">Source</span><span className="mono small"><b>{base.alias}</b>.</span>
             <select value={k.source} aria-label={`Key ${i + 1} source`} onChange={e => set({ keys: cfg.keys.map((x, j) => j === i ? { ...x, source: e.target.value } : x) })}>
               {base.columns.map(c => <option key={c.name}>{c.name}</option>)}</select>
-            <button className="btn sm ghost" aria-label="Remove key column" onClick={() => set({ keys: cfg.keys.filter((_, j) => j !== i) })}><Trash2 size={13} /></button>
+            <button className="btn sm ghost" aria-label="Remove key column" onClick={() => setKeys(cfg.keys.filter((_, j) => j !== i))}><Trash2 size={13} /></button>
           </div>))}
-        <button className="btn sm mt-s" onClick={() => set({ keys: [...cfg.keys, { target: tcols[0], source: base.columns[0]?.name }] })}><Plus size={13} />Add key column</button>
+        <button className="btn sm mt-s" onClick={() => { const t = tcols.find(c => !keyTargets.has(c.toUpperCase())) || tcols[0]; const pair = pairOf(t); setKeys([...cfg.keys, { target: t, source: pair?.source ? srcName(pair.source) : base.columns[0]?.name }]) }}><Plus size={13} />Add key column</button>
         {!cfg.keys.length && <div className="tiny mt-s" style={{ color: 'var(--blocked)' }}>Without a key, missing/additional records and column values cannot be compared (those tests are blocked).</div>}
       </Card>
 

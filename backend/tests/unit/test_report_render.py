@@ -309,7 +309,7 @@ STANDALONE["summary"] = {**DATA["summary"], "validation_mode": "STANDALONE", "ji
 def test_standalone_report_has_no_jira_parts_and_shows_its_configuration(tmp_path):
     out = render_html(STANDALONE)
     assert "Standalone validation" in out and "Jira acceptance criteria" not in out and "SQL version" not in out
-    assert "Appendix: validation configuration" in out and "CUST_ID ↔ CUSTOMER_ID" in out
+    assert "Appendix: validation configuration" in out and "target CUST_ID ↔ source CUSTOMER_ID" in out
     assert "duplicate column names: A" in out and "Additional target records" in out and "Not passed." in out
     assert [k for k, _ in sections(STANDALONE)][-1] == "config"
     path = tmp_path / "s.xlsx"
@@ -339,5 +339,9 @@ def test_failure_analysis_keeps_facts_apart_from_ai_advice():
 
 def test_config_rows_are_readable():
     rows = {r["setting"]: r["value"] for r in config_rows(STANDALONE["configuration"])}
-    assert rows["Key"] == "CUST_ID ↔ CUSTOMER_ID" and rows["Column NAME"] == "NAME (text, trimmed)" and rows["Source file"] == "customers"
+    assert (
+        rows["Key"] == "target CUST_ID ↔ source CUSTOMER_ID"
+        and rows["Column NAME"] == "NAME (text, trimmed)"
+        and rows["Source file"] == "customers"
+    )
     assert rows["Rule R1"].startswith("regex EMAIL") and config_rows(None) == []

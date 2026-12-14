@@ -22,6 +22,7 @@ from ..core.common import audit, record_error, set_state, sha256_obj
 from ..models import ColumnMapping, Dataset, QARun, Requirement, RequirementGap
 from . import approvals as approval_svc
 from . import mapping as mapping_svc
+from .keys import key_pairs, table_name
 from .requirements import columns_in
 
 OPEN = ("OPEN", "BLOCKED")
@@ -258,6 +259,8 @@ def build_spec(db: Session, run: QARun) -> dict:
 
     table = {
         "key": key_cols,
+        "key_pairs": key_pairs(db, run, key_cols),
+        "target_table": table_name(target) if target else None,
         "key_requirement": key_req.id if key_req else None,
         "key_origin": ("EDITED" if key_req and key_req.provenance == "USER_CONFIRMED" else "JIRA" if key_req else None),
         "not_null": not_null,

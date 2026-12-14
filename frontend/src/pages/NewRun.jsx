@@ -107,7 +107,7 @@ export default function NewRun({ meta }) {
       mark(i, 'run'); await api.post(`/runs/${runId}/profile`); mark(i++, 'done')
       mark(i, 'run')
       const cfg = await api.get(`/runs/${runId}/standalone/config`)
-      mark(i++, 'done', cfg.config ? `${cfg.config.columns.length} column pair(s) suggested${cfg.config.keys.length ? ` · key ${cfg.config.keys.map(k => k.target).join(' + ')}` : ' · no key suggested'}` : 'No suggestion')
+      mark(i++, 'done', cfg.config ? `${cfg.config.columns.length} column pair(s) suggested${cfg.config.keys.length ? ` · key ${cfg.config.keys.map(k => `target ${String(target.name || 'target').replace(/\.[^.]+$/, '')}.${k.target} ↔ source ${sources[0]?.alias}.${k.source}`).join(' + ')}` : ' · no key suggested'}` : 'No suggestion')
       toast('Run created: review the suggested configuration and save it')
       nav(`/runs/${runId}/configure`)
     } catch (e) {

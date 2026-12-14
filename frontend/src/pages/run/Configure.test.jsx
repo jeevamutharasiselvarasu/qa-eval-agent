@@ -142,4 +142,25 @@ describe('Configure (standalone)', () => {
     expect(await screen.findByText(/The configuration of RUN-OLD is loaded/)).toBeInTheDocument()
     expect(screen.getByLabelText('NAME not null')).toBeChecked()
   })
+
+  it('changing the key column moves it out of the pairs and gives the old key column its pair back', async () => {
+    setup()
+    await screen.findByLabelText('Key 1 target')
+    fireEvent.change(screen.getByLabelText('Key 1 target'), { target: { value: 'NAME' } })
+    expect(screen.getByLabelText('Key 1 source')).toHaveValue('NAME')  // the source of its pair
+    expect(screen.queryByLabelText('Source for NAME')).not.toBeInTheDocument()  // no longer a column pair
+    expect(screen.getByLabelText('Source for CUST_ID')).toHaveValue('customers.CUSTOMER_ID')  // the old key column, paired again
+    await act(async () => fireEvent.click(screen.getAllByRole('button', { name: /Save configuration/ })[0]))
+    const sent = api.put.mock.calls.at(-1)[1]
+    expect(sent.keys).toEqual([{ target: 'NAME', source: 'NAME' }])
+    expect(sent.columns.map(c => c.target).sort()).toEqual(['AMT', 'CUST_ID'])
+  })
+
+  it('names the target and source tables in the key', async () => {
+    setup()
+    await screen.findByLabelText('Key 1 target')
+    expect(screen.getByText(/matches a record of the target table/)).toHaveTextContent('target table dim (dim.csv) to its record in the source table customers (customers.csv)')
+    expect(screen.getAllByText('Target').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Source').length).toBeGreaterThan(0)
+  })
 })

@@ -23,6 +23,7 @@ from ..core.common import audit, set_state
 from ..models import ColumnMapping, Dataset, QARun, Requirement, RequirementGap, TestCase
 from . import testcase_text
 from .contract import blank_is_null, semantics, test_specs
+from .keys import table_name
 from .rule_model import base_key, build_model, right_key
 from .validation import key_expr
 
@@ -424,7 +425,7 @@ def _verification(b: _Builder, ctx: _Ctx, sources: list) -> None:
         add(
             "dup",
             "NEGATIVE",
-            f"{' + '.join(ctx.keys)} is unique in the uploaded target",
+            f"{' + '.join(ctx.keys)} is unique in the uploaded target ({table_name(ctx.target)})",
             {"type": "KEY_UNIQUE", "table": "actual", "columns": ctx.keys},
             "0 duplicate keys",
             "P1",
@@ -658,7 +659,7 @@ def _rule_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement) -> None:
             "POSITIVE",
             "ACTUAL",
             "KEY",
-            f"{' + '.join(cols)} is unique in the uploaded target",
+            f"{' + '.join(cols)} is unique in the uploaded target ({table_name(ctx.target)})",
             v,
             req_ids=rid,
             expected="0 duplicate keys",
