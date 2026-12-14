@@ -79,6 +79,15 @@ export default function NewRun({ meta }) {
     : target.path
     ? api.post(`/runs/${runId}/datasets/target/blob`, { path: target.path, label: target.name, ...optsOf(tgtOpts) })
     : (() => { const fd = new FormData(); fd.append('file', target); fd.append('label', target.name); appendOpts(fd, tgtOpts); return api.upload(`/runs/${runId}/datasets/target`, fd) })()
+  // the source files and the target are sent at the same time; each step is marked as its own upload finishes
+  const sendAll = async (runId, first, mark, srcNote) => {
+    const jobs = [...sources.map(s => () => sendSource(runId, s).then(srcNote)), () => sendTarget(runId).then(t => `${t.row_count} rows · ${t.columns.length} columns`)]
+    jobs.forEach((_, k) => mark(first + k, 'run'))
+    const res = await Promise.allSettled(jobs.map((job, k) => job().then(note => { mark(first + k, 'done', note); return note })))
+    const bad = res.findIndex(r => r.status === 'rejected')
+    if (bad >= 0) { const e = res[bad].reason; e.step = first + bad; throw e }
+    return first + jobs.length
+  }
   const canGo = (sa || key.trim()) && sources.length && (!sa || sources.length === 1) && target && !busy
 
   async function goStandalone() {
@@ -94,14 +103,7 @@ export default function NewRun({ meta }) {
       const run = await api.post('/runs', { mode: 'STANDALONE', name: name.trim() || `Standalone validation · ${target.name}` })
       runId = run.id
       mark(i++, 'done', run.id)
-      for (const s of sources) {
-        mark(i, 'run')
-        const d = await sendSource(runId, s)
-        mark(i++, 'done', `${d.row_count} rows · ${d.columns.length} columns${d.parse_info?.delimiter ? ` · delimiter ${d.parse_info.delimiter === '\t' ? 'TAB' : d.parse_info.delimiter}` : ''}`)
-      }
-      mark(i, 'run')
-      const t = await sendTarget(runId)
-      mark(i++, 'done', `${t.row_count} rows · ${t.columns.length} columns`)
+      i = await sendAll(runId, i, mark, d => `${d.row_count} rows · ${d.columns.length} columns${d.parse_info?.delimiter ? ` · delimiter ${d.parse_info.delimiter === '\t' ? 'TAB' : d.parse_info.delimiter}` : ''}`)
       mark(i, 'run'); await api.post(`/runs/${runId}/profile`); mark(i++, 'done')
       mark(i, 'run')
       const cfg = await api.get(`/runs/${runId}/standalone/config`)
@@ -109,7 +111,7 @@ export default function NewRun({ meta }) {
       toast('Run created: review the suggested configuration and save it')
       nav(`/runs/${runId}/configure`)
     } catch (e) {
-      mark(i, 'err', e.message)
+      mark(e.step ?? i, 'err', e.message)
       setErr({ msg: e.message, runId })
     }
   }
@@ -132,14 +134,7 @@ export default function NewRun({ meta }) {
       mark(i, 'run')
       const j = await api.post(`/runs/${runId}/jira/retrieve`)
       mark(i++, 'done', `${j.source === 'MOCK' ? 'Mock fixture' : 'Jira Cloud'} · ${j.payload.summary}`)
-      for (const s of sources) {
-        mark(i, 'run')
-        const d = await sendSource(runId, s)
-        mark(i++, 'done', `${d.row_count} rows · ${d.columns.length} columns`)
-      }
-      mark(i, 'run')
-      const t = await sendTarget(runId)
-      mark(i++, 'done', `${t.row_count} rows · ${t.columns.length} columns`)
+      i = await sendAll(runId, i, mark, d => `${d.row_count} rows · ${d.columns.length} columns`)
       mark(i, 'run'); await api.post(`/runs/${runId}/profile`); mark(i++, 'done')
       mark(i, 'run'); await api.post(`/runs/${runId}/mappings/generate`)
       const { sync, spec } = await api.post(`/runs/${runId}/target-spec/sync`, {})
@@ -156,7 +151,7 @@ export default function NewRun({ meta }) {
       toast('Requirements are complete and the SQL is ready: check them, then continue to step 2')
       nav(`/runs/${runId}/requirements`)
     } catch (e) {
-      mark(i, 'err', e.message)
+      mark(e.step ?? i, 'err', e.message)
       setErr({ msg: e.message, runId })
     }
   }

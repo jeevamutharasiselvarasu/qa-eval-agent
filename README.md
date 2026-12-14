@@ -203,9 +203,18 @@ files into a new run to run those tests.
    and your own simple rules (pattern, range, allowed values, maximum length, date format, not blank, unique). Tick
    *Ignore* for `LOAD_TS`, which has no source column. Nothing is used until you click **Save configuration**, which
    also builds the test pack. No approval is needed.
+   **Suggested pairs.** Each suggested pair is marked *sure* (same name, or the values agree record by record through
+   the key), *likely* (similar name, or most values match) or *check* (found by position, or another source column fits
+   equally well, which is shown as "also fits"). Pairs to check are listed at the top; pick the right column or click
+   **The pair is right**. When an earlier run in the same project has a saved configuration for files with the same
+   columns, Configure offers it (**Use that configuration**), so a recurring load needs no setup.
    **Data files tab.** Each file shows how it was read (format, delimiter, header row). The **⚙ Read options**
    button reads the stored file again with another delimiter, header setting, column names or Excel sheet, without
-   uploading it again; a first row that does not look like a header is flagged. **Replace source / Replace target**
+   uploading it again. **A file without a header row** is detected (its first row looks like a record: numbers, dates,
+   emails, codes like C101): the first row is kept as data and the columns are named COL_1, COL_2 and so on. The
+   target columns are then paired with them by their data (matching values, ignoring case, spaces and number format;
+   by position when nothing else fits), and the tab suggests a name for each column from the target column holding
+   the same values (**Use these names**). A target without a header row fails the header file check. **Replace source / Replace target**
    take the same read options, for an upload or an Azure storage path. The saved configuration is kept when its
    columns still fit, and the test pack is rebuilt. If the file cannot be read with the options (for example fewer
    column names than columns), the current version is kept.
@@ -553,7 +562,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 487 passed (489 with a PostgreSQL test server)
+.\.venv\Scripts\python -m pytest -q                      :: everything: 494 passed (496 with a PostgreSQL test server)
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -565,7 +574,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 106 passed
+npm test              :: 108 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

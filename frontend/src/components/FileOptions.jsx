@@ -8,11 +8,11 @@ export function FileOptions({ value = {}, onChange, excel = false }) {
       <label className="field">Delimiter<select value={value.delimiter || ''} onChange={e => set('delimiter', e.target.value)} aria-label="Delimiter">
         <option value="">Detect</option><option value=",">Comma ,</option><option value=";">Semicolon ;</option><option value="|">Pipe |</option><option value={'\t'}>Tab</option></select></label>
       <label className="field">Header row<select value={value.header || ''} onChange={e => set('header', e.target.value)} aria-label="Header row">
-        <option value="">First row has the column names</option><option value="no">No header: I give the names</option></select></label>
+        <option value="">Detect</option><option value="yes">First row has the column names</option><option value="no">No header row</option></select></label>
       <label className="field">Column names (optional)<input value={value.column_names || ''} placeholder="ID, NAME, AMOUNT" aria-label="Column names" onChange={e => set('column_names', e.target.value)}
         title="Comma-separated, one per column. Replaces the names in the file, or names a file without a header row." /></label>
       {excel && <label className="field">Sheet (optional)<input value={value.sheet_name || ''} placeholder="first sheet" aria-label="Sheet name" onChange={e => set('sheet_name', e.target.value)} /></label>}
-      {value.header === 'no' && !String(value.column_names || '').trim() && <div className="tiny muted" style={{ gridColumn: '1 / -1' }}>Without column names, the columns are named column0, column1, …</div>}
+      {value.header === 'no' && !String(value.column_names || '').trim() && <div className="tiny muted" style={{ gridColumn: '1 / -1' }}>Without column names, the columns are named COL_1, COL_2, … (or column0, column1, … for a CSV file)</div>}
     </div>
   )
 }
@@ -33,7 +33,8 @@ export function readSummary(info = {}) {
   const parts = []
   if (info.format) parts.push(String(info.format).toUpperCase())
   if (info.delimiter) parts.push(`${DELIMS[info.delimiter] || `'${info.delimiter}'`}-separated`)
-  if (info.header === false) parts.push(info.column_names_given ? 'no header row, column names given' : 'no header row')
+  if (info.header_auto) parts.push('no header row found (columns named COL_1, COL_2 …)')
+  else if (info.header === false) parts.push(info.column_names_given ? 'no header row, column names given' : 'no header row')
   else if (info.column_names_given) parts.push('column names given')
   else if (headerDoubtful(info)) parts.push('first row used as column names (it does not look like a header)')
   else parts.push('header row')

@@ -154,7 +154,9 @@ def file_validation(datasets: list[Dataset]) -> list[dict]:
             issues.append("blank column names")
         if i.get("inconsistent_rows"):
             issues.append(f"{i['inconsistent_rows']} row(s) with a different field count")
-        if i.get("header_detected") is False and not (i.get("options") or {}).get("header"):
+        if i.get("header_auto"):
+            issues.append("no header row (columns named COL_1, COL_2 ...)")
+        elif i.get("header_detected") is False and not (i.get("options") or {}).get("header"):
             issues.append("first row looks like data")
         delim = i.get("delimiter")
         out.append(

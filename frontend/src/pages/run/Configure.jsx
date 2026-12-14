@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Save, Plus, Trash2, Wand2, KeyRound, Columns3, ShieldCheck, ListChecks, FileSearch } from 'lucide-react'
 import { api } from '../../api.js'
 import { useRun } from '../RunWorkspace.jsx'
-import { Alert, Badge, Btn, Card, Empty, Loading, useAction, useLoad } from '../../components/ui.jsx'
+import { Alert, Badge, Btn, Card, Empty, Loading, fmtDate, useAction, useLoad, useToast } from '../../components/ui.jsx'
 import StepNav from './StepNav.jsx'
 
 const COMPARE = [['AUTO', 'Auto'], ['NUMBER', 'Number'], ['TEXT', 'Text'], ['DATE', 'Date']]
@@ -42,13 +42,20 @@ const ruleText = (r) => Array.isArray(r.value) ? r.value.map(x => x ?? '').join(
 /** A configuration as the form edits it. Without Jira every target column is compared with one source column as it is,
  *  so anything an older version allowed (column rules, several sources, a source filter, SQL conditions) is dropped
  *  and reported, and the user pairs those columns again. */
+const CONF = {
+  HIGH: ['sure', 'PASS', 'Same name, or the values agree record by record'],
+  MEDIUM: ['likely', 'SUGGESTED', 'A similar name, or most of the values match'],
+  LOW: ['check', 'BLOCKED', 'Found by position, or another source column fits equally well'],
+  CONFIRMED: ['confirmed', 'USER_CONFIRMED', 'You confirmed this pair'],
+}
+
 export function editable(config) {
   const dropped = []
   const columns = []
   for (const p of config.columns || []) {
     if ((p.method || 'DIRECT') !== 'DIRECT') { dropped.push(`the ${p.method.toLowerCase()} rule for ${p.target}`); continue }
-    const { target, source, compare = 'AUTO', tolerance = 0, trim = false, case_insensitive = false, suggested_by } = p
-    columns.push({ target, source, compare, tolerance, trim, case_insensitive, ...(suggested_by ? { suggested_by } : {}) })
+    const { target, source, compare = 'AUTO', tolerance = 0, trim = false, case_insensitive = false, suggested_by, confidence, alternatives } = p
+    columns.push({ target, source, compare, tolerance, trim, case_insensitive, ...(suggested_by ? { suggested_by } : {}), ...(confidence ? { confidence } : {}), ...(alternatives?.length ? { alternatives } : {}) })
   }
   if ((config.sources || []).length > 1 || (config.combine && config.combine !== 'SINGLE')) dropped.push('the combination of several source files')
   if (config.source_filter) dropped.push(`the source filter (${config.source_filter})`)
@@ -69,7 +76,9 @@ export default function Configure() {
   const [schema, setSchema] = useState(null)
   const [err, setErr] = useState(null)
   const [dropped, setDropped] = useState([])
+  const [reused, setReused] = useState(null)
   const [busy, act] = useAction()
+  const toast = useToast()
   useEffect(() => {
     if (!loaded?.config) return
     const e = editable(structuredClone(loaded.config))
@@ -107,7 +116,8 @@ export default function Configure() {
   const setPair = (t, patch) => {
     const cur = pairOf(t)
     if (patch.source === '') { set({ columns: cfg.columns.filter(p => p !== cur) }); return }
-    if (cur) set({ columns: cfg.columns.map(p => p === cur ? { ...p, ...patch } : p) })
+    const mine = 'source' in patch ? { suggested_by: undefined, confidence: undefined, alternatives: undefined } : {}  // a source picked by hand needs no check
+    if (cur) set({ columns: cfg.columns.map(p => p === cur ? { ...p, ...mine, ...patch } : p) })
     else set({ columns: [...cfg.columns, { target: t, source: '', compare: 'AUTO', tolerance: 0, trim: false, case_insensitive: false, ...patch }] })
   }
   const toggleIn = (list, v, on) => on ? [...new Set([...(list || []), v])] : (list || []).filter(x => x !== v)
@@ -123,6 +133,8 @@ export default function Configure() {
     setCfg({ ...editable(s.config).cfg, rules: [] }); setDropped([])
   }, 'Suggestion loaded: review it and save')
 
+  const useSaved = () => { setCfg({ ...editable(structuredClone(loaded.reuse.config)).cfg }); setDropped([]); setReused(loaded.reuse.run_id); toast(`Configuration of ${loaded.reuse.run_id} loaded: review it and save`, 'ok') }
+  const toCheck = cfg.columns.filter(p => p.confidence === 'LOW')
   const summary = schema?.summary || {}
   return (
     <div className="col">
@@ -130,6 +142,11 @@ export default function Configure() {
         <Btn className="primary" icon={Save} busy={busy === 'save'} onClick={save}>{loaded.saved ? 'Save and rebuild tests' : 'Save configuration'}</Btn>
       </StepNav>
 
+      {!loaded.saved && loaded.reuse && reused !== loaded.reuse.run_id && <Alert kind="info"><div className="row wrap between gap-s">
+        <span><b>Same file layout as an earlier run.</b> {loaded.reuse.run_id}{loaded.reuse.name ? ` (${loaded.reuse.name})` : ''} has a saved configuration for files with these columns{loaded.reuse.saved_at ? `, saved ${fmtDate(loaded.reuse.saved_at)}` : ''}: its key, pairs, rules and settings can be used here.</span>
+        <Btn className="sm primary" onClick={useSaved}>Use that configuration</Btn></div></Alert>}
+      {reused && !loaded.saved && <Alert kind="ok">The configuration of {reused} is loaded. Review it and save.</Alert>}
+      {!loaded.saved && toCheck.length > 0 && <Alert kind="warn"><b>{toCheck.length} pair{toCheck.length > 1 ? 's' : ''} to check:</b> {toCheck.map(p => p.target).join(', ')}. They were found by position, or another source column fits equally well. Pick the right source column or confirm the pair on the list below.</Alert>}
       {!loaded.saved && <Alert kind="info"><b>Suggested configuration.</b> It was proposed from the column names and the data; nothing is used until you save it.
         {(loaded.notes || []).map(n => <div key={n} className="small mt-s">• {n}</div>)}</Alert>}
       {loaded.status?.config_problems?.length > 0 && <Alert kind="warn">The saved configuration no longer fits the uploaded files: {loaded.status.config_problems.join('; ')}</Alert>}
@@ -194,8 +211,11 @@ export default function Configure() {
           <tbody>{tcols.filter(t => !keyTargets.has(t.toUpperCase())).map(t => {
             const p = pairOf(t)
             return (
-              <tr key={t}>
-                <td className="mono small">{t}{p?.suggested_by && <div className="tiny muted">suggested: {p.suggested_by}</div>}</td>
+              <tr key={t} className={p?.confidence === 'LOW' ? 'row-check' : ''}>
+                <td className="mono small">{t}{p?.confidence && <> <Badge s={CONF[p.confidence][1]} title={CONF[p.confidence][2]}>{CONF[p.confidence][0]}</Badge></>}
+                  {p?.suggested_by && <div className="tiny muted">suggested: {p.suggested_by}</div>}
+                  {p?.alternatives?.length > 0 && <div className="tiny" style={{ color: 'var(--blocked)' }}>also fits: {p.alternatives.map(a => a.split('.').slice(1).join('.')).join(', ')}</div>}
+                  {p?.confidence === 'LOW' && <button className="linklike tiny" style={{ color: 'var(--accent)', textDecoration: 'underline', fontFamily: 'Inter, sans-serif' }} onClick={() => setPair(t, { confidence: 'CONFIRMED', alternatives: undefined })}>The pair is right</button>}</td>
                 <td><select value={p?.source || ''} aria-label={`Source for ${t}`} onChange={e => setPair(t, { source: e.target.value })}>
                   <option value="">— no source —</option>{srcOptions.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></td>
                 <td><select value={p?.compare || 'AUTO'} disabled={!p} aria-label={`Compare ${t} as`} onChange={e => setPair(t, { compare: e.target.value })}>

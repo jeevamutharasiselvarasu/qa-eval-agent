@@ -74,7 +74,7 @@ def config_get(run_id: str, db: DB, p: Viewer):
     except standalone.ConfigError as e:
         return {"saved": False, "config": None, "notes": [str(e)], "status": standalone.status(db, run)}
     notes = sug.pop("notes")
-    return {"saved": False, "config": sug, "notes": notes, "status": standalone.status(db, run)}
+    return {"saved": False, "config": sug, "notes": notes, "status": standalone.status(db, run), "reuse": standalone.reusable(db, run)}
 
 
 @router.get("/runs/{run_id}/standalone/suggestion")

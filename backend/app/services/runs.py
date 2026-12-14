@@ -197,6 +197,10 @@ def upload_dataset(
         original.chmod(0o640)
         original.unlink(missing_ok=True)
         raise WorkflowError(f"{e.code}: {e}", 422) from e
+    try:  # profile now, while the file is fresh and before anything is written, so "Read and profile" later only checks
+        prof_data = profile_parquet(out)
+    except Exception:  # noqa: BLE001 - profiled again by profile_all
+        prof_data = None
     if role == "TARGET":
         for d in existing:
             if d.role == "TARGET":  # exactly one target per run: replace
@@ -229,6 +233,8 @@ def upload_dataset(
     )
     db.add(ds)
     db.flush()
+    if prof_data is not None:
+        db.add(DatasetProfile(dataset_id=ds.id, profile=_profile_record(ds, prof_data)))
     clear_exception(db, run, {"DATASET_PARSE_FAILED"})
     roles = {d.role for d in db.scalars(select(Dataset).where(Dataset.run_id == run.id))}
     if {"SOURCE", "TARGET"} <= roles:
@@ -249,6 +255,10 @@ def upload_dataset(
     return ds
 
 
+def _profile_record(d: Dataset, p: dict) -> dict:
+    return {**p, "file_name": d.filename, "format": d.file_format, "size_bytes": d.size_bytes, "sheet_name": d.sheet_name}
+
+
 def profile_all(db: Session, run: QARun, actor: str) -> list[DatasetProfile]:
     dss = list(db.scalars(select(Dataset).where(Dataset.run_id == run.id, Dataset.role.in_(["SOURCE", "TARGET"]))))
     if not any(d.role == "SOURCE" for d in dss) or not any(d.role == "TARGET" for d in dss):
@@ -257,14 +267,18 @@ def profile_all(db: Session, run: QARun, actor: str) -> list[DatasetProfile]:
     profiles = {}
     try:
         for d in dss:
-            for old in db.scalars(select(DatasetProfile).where(DatasetProfile.dataset_id == d.id)):
-                db.delete(old)
-            p = profile_parquet(Path(d.parquet_path))
-            prof = DatasetProfile(
-                dataset_id=d.id,
-                profile={**p, "file_name": d.filename, "format": d.file_format, "size_bytes": d.size_bytes, "sheet_name": d.sheet_name},
-            )
-            db.add(prof)
+            # a stored file never changes, so a profile made at upload is reused; only a missing one is computed
+            have = db.scalars(
+                select(DatasetProfile).where(DatasetProfile.dataset_id == d.id).order_by(DatasetProfile.created_at.desc())
+            ).first()
+            if have and have.profile.get("columns") is not None:
+                prof, p = have, {k: v for k, v in have.profile.items() if k not in ("file_name", "format", "size_bytes", "sheet_name")}
+            else:
+                for old in db.scalars(select(DatasetProfile).where(DatasetProfile.dataset_id == d.id)):
+                    db.delete(old)
+                p = profile_parquet(Path(d.parquet_path))
+                prof = DatasetProfile(dataset_id=d.id, profile=_profile_record(d, p))
+                db.add(prof)
             out.append(prof)
             if d.role == "SOURCE" and d.feeds_target:
                 profiles[d.alias] = p
@@ -273,6 +287,7 @@ def profile_all(db: Session, run: QARun, actor: str) -> list[DatasetProfile]:
         record_error(db, run.id, "PROFILE", str(e))
         raise WorkflowError(f"Profiling failed: {e}", 500) from e
     clear_exception(db, run, {"PROFILE_FAILED"})
+    set_state(db, run, "DATASETS_UPLOADED", actor)  # files uploaded at the same time may each have missed the other
     created = profile_gaps(db, run.id, profiles, {})
     set_state(db, run, "DATASETS_PROFILED", actor)
     _gap_state(db, run, actor)

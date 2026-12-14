@@ -23,8 +23,9 @@ export const useRun = () => useContext(RunCtx)
 
 // the tools next to the straight flow (the steps come from flow.js)
 export const TOOLS = [['dev-check', 'Dev code check'], ['defects', 'Defects'], ['not-covered', 'Not covered data'], ['profiling', 'Data files'], ['audit', 'Audit']]
-/** Tools listed for a run: standalone runs list none (their pages stay reachable from links inside the steps). */
-export const toolsFor = (run) => (isStandalone(run) ? [] : TOOLS)
+/** Tools listed for a run: standalone runs list only Data files and Audit (no Jira, SQL or synthetic data there). */
+const STANDALONE_TOOLS = new Set(['profiling', 'audit'])
+export const toolsFor = (run) => (isStandalone(run) ? TOOLS.filter(([k]) => STANDALONE_TOOLS.has(k)) : TOOLS)
 
 /** Slim bar on every page of a run except the hub: back to the hub, where you are, Back / Next between steps,
  *  and a "Go to" menu to jump straight to any other step or tool. */

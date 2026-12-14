@@ -784,6 +784,22 @@ def check_file(ctx: ValidationContext, spec: dict) -> CheckOutcome:
         )
     if aspect == "header":
         opts = info.get("options") or {}
+        if info.get("header_auto"):  # no header row was found: the first row is a record, columns are named COL_1 ...
+            if t == "actual":
+                return CheckOutcome(
+                    "FAIL",
+                    "a header row with the column names",
+                    "no header row",
+                    f"The {label} has no header row: its first row is a record, so the columns were named COL_1, COL_2 ...",
+                    {"header": False},
+                )
+            return CheckOutcome(
+                "PASS",
+                "column names",
+                "no header row",
+                f"The {label} has no header row; its columns are named COL_1, COL_2 ... and paired by their data",
+                {},
+            )
         if info.get("header") is False:
             return CheckOutcome(
                 "PASS", "column names", "given at upload", f"The {label} has no header row; column names were given at upload", {}

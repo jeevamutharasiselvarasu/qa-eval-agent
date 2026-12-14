@@ -54,7 +54,7 @@ export default function Profiling() {
     const r = await api.post(`/runs/${runId}/datasets/${d.id}/reload`)
     if (!r.unchanged) await api.post(`/runs/${runId}/profile`)
     refresh()
-    toast(r.unchanged ? `${d.alias}: no change in storage` : `${d.alias} reloaded (${r.dataset.row_count} rows); requirements re-checked`, 'ok')
+    toast(r.unchanged ? `${d.alias}: no change in storage` : `${d.alias} reloaded (${r.dataset.row_count} rows); ${rechecked}`, 'ok')
   })
 
   const synth = run?.settings?.synthetic_of
@@ -98,6 +98,11 @@ export default function Profiling() {
           </table></div>
         )}
       </Card>
+
+      {(profiles || []).filter(({ dataset: d }) => d.parse_info?.header_auto).map(({ dataset: d }) => d.role === 'TARGET'
+        ? <Alert key={d.id} kind="warn"><b>{d.filename} has no header row.</b> Its first row is a record, so its columns are named COL_1, COL_2 and so on. A target file is expected to have column names: the file check reports this as a failure. If the file is meant to be like this, give the names with the read options.</Alert>
+        : <NoHeaderNames key={d.id} runId={runId} d={d} rechecked={rechecked} onDone={refresh}
+            onEdit={(names) => { setErr(null); setReading({ d, opts: { ...(d.parse_info?.options || {}), header: 'no', column_names: names } }) }} />)}
 
       {adding && <Modal title={adding.role === 'target' ? 'Replace the target' : sa ? 'Replace the source' : 'Add a source'} onClose={() => setAdding(null)}>
         <div className="seg mb" role="tablist">
@@ -145,5 +150,33 @@ export default function Profiling() {
         columns={(profiles || []).find(x => x.dataset.role === 'TARGET')?.dataset.columns.map(c => c.name) || []} />
       {preview && <Modal title={`Preview · ${preview.d.alias}`} onClose={() => setPreview(null)}><DataTable columns={preview.data.columns} rows={preview.data.rows} /></Modal>}
     </div>
+  )
+}
+
+/** A source read without a header row: suggest a name for each column from the target column holding the same data. */
+function NoHeaderNames({ runId, d, rechecked, onDone, onEdit }) {
+  const [sug] = useLoad(() => api.get(`/runs/${runId}/datasets/${d.id}/name-suggestions`), [runId, d.id])
+  const [busy, act] = useAction()
+  const named = (sug?.columns || []).filter(c => c.suggested)
+  const apply = () => act('nm', async () => {
+    await api.post(`/runs/${runId}/datasets/${d.id}/read-options`, { delimiter: d.parse_info?.options?.delimiter || '', sheet_name: d.parse_info?.options?.sheet_name || '', header: 'no', column_names: sug.names })
+    await api.post(`/runs/${runId}/profile`)
+    onDone()
+  }, `${d.filename}: columns named; ${rechecked}`)
+  return (
+    <Card title={`${d.filename} has no header row`} sub="Its first row is a record, so it was kept as data and the columns were named COL_1, COL_2 and so on. The columns are paired with the target by their data. You can also give them names, suggested from the target column that holds the same values.">
+      {!sug ? <Loading /> : <>
+        <div className="tw"><table className="t">
+          <thead><tr><th>Column</th><th>Suggested name</th><th>Why</th></tr></thead>
+          <tbody>{sug.columns.map(c => (
+            <tr key={c.column}><td className="mono small">{c.column}</td><td className="mono small">{c.suggested || <span className="muted">keep {c.column}</span>}</td><td className="small muted">{c.why}</td></tr>))}</tbody>
+        </table></div>
+        <div className="row wrap gap-s mt">
+          <Btn className="primary" busy={busy === 'nm'} disabled={!named.length} onClick={apply}>Use these names</Btn>
+          <Btn onClick={() => onEdit(sug.names)}>Edit the names</Btn>
+          <span className="tiny muted">The file is read again with these names; nothing is uploaded.</span>
+        </div>
+      </>}
+    </Card>
   )
 }

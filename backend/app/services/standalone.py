@@ -19,6 +19,7 @@ until the configuration is saved, and no business rule is assumed.
 
 from __future__ import annotations
 
+import copy
 import difflib
 import re
 from pathlib import Path
@@ -107,27 +108,171 @@ def _profile(db: Session, d: Dataset) -> dict:
 
 
 # ------------------------------------------------------------------ suggestions (proposals only)
-def _overlap(a: Dataset, acol: str, b: Dataset, bcol: str) -> float:
-    """Share of the distinct values of a.acol (up to 5,000, as trimmed text) that also occur in b.bcol."""
+SAMPLE_VALUES = 1000  # distinct values per column compared when looking for the column that holds the same data
+
+
+def overlap_matrix(a: Dataset, b: Dataset) -> dict[tuple[str, str], float]:
+    """For every column pair (a column, b column): the share of up to 1,000 distinct values of the a column that occur in
+    the b column, compared as numbers when either column is numeric (100 = 100.0), otherwise as trimmed text ignoring
+    case (' Asha Rao ' = 'ASHA RAO'). One pass over each b column instead of one query per pair, so wide or large files stay fast."""
+    acols, bcols = _cols(a), _cols(b)
     pa_, pb = str(a.parquet_path).replace("'", "''"), str(b.parquet_path).replace("'", "''")
-    sql = (
-        f"WITH x AS (SELECT DISTINCT TRIM(CAST({q(acol)} AS VARCHAR)) v FROM read_parquet('{pa_}') "
-        f"WHERE {q(acol)} IS NOT NULL LIMIT 5000), "
-        f"y AS (SELECT DISTINCT TRIM(CAST({q(bcol)} AS VARCHAR)) v FROM read_parquet('{pb}') WHERE {q(bcol)} IS NOT NULL) "
-        "SELECT COUNT(*), COUNT(y.v) FROM x LEFT JOIN y ON x.v = y.v"
-    )
+
+    def txt(c: str) -> str:
+        return f"UPPER(TRIM(CAST({q(c)} AS VARCHAR)))"
+
+    def num(c: str) -> str:
+        return f"CAST(TRY_CAST(TRIM(CAST({q(c)} AS VARCHAR)) AS DOUBLE) AS VARCHAR)"
+
+    out: dict[tuple[str, str], float] = {}
     try:
         with duckdb.connect(":memory:") as con:
-            n, hit = con.execute(sql).fetchone()
+            con.execute(f"CREATE VIEW A AS SELECT * FROM read_parquet('{pa_}')")
+            con.execute(f"CREATE VIEW B AS SELECT * FROM read_parquet('{pb}')")
+            con.execute("CREATE TABLE s (acol VARCHAR, mode VARCHAR, v VARCHAR)")
+            for c in acols:
+                for mode, expr in (("t", txt(c)), ("n", num(c))):
+                    con.execute(
+                        f"INSERT INTO s SELECT ?, '{mode}', v FROM (SELECT DISTINCT {expr} v FROM A WHERE {q(c)} IS NOT NULL) "
+                        f"WHERE v IS NOT NULL AND v <> '' LIMIT {SAMPLE_VALUES}",
+                        [c],
+                    )
+            size = {(c, m): n for c, m, n in con.execute("SELECT acol, mode, COUNT(*) FROM s GROUP BY 1, 2").fetchall()}
+            for bc in bcols:
+                con.execute(f"CREATE OR REPLACE TEMP TABLE bv AS SELECT DISTINCT {txt(bc)} t, {num(bc)} n FROM B WHERE {q(bc)} IS NOT NULL")
+                hits = {
+                    (c, m): n
+                    for c, m, n in con.execute(
+                        "SELECT acol, mode, COUNT(*) FROM s WHERE (mode = 't' AND v IN (SELECT t FROM bv)) "
+                        "OR (mode = 'n' AND v IN (SELECT n FROM bv WHERE n IS NOT NULL)) GROUP BY 1, 2"
+                    ).fetchall()
+                }
+                for ac, at in acols.items():
+                    fams = {_family(at), _family(bcols[bc])}
+                    m = "n" if "numeric" in fams and fams <= {"numeric", "string"} else "t"
+                    n = size.get((ac, m), 0)
+                    out[(ac, bc)] = hits.get((ac, m), 0) / n if n else 0.0
     except duckdb.Error:
-        return 0.0
-    return hit / n if n else 0.0
+        return {}
+    return out
+
+
+def row_agreement(target: Dataset, src: Dataset, tkey: str, skey: str, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], float]:
+    """For each (target column, source column) pair: the share of records, matched by the key (up to 50,000), whose two
+    values are equal (compared like overlap_matrix; both empty counts as equal). Tells apart columns that hold the same
+    set of values (two status columns) but not record by record."""
+    if not pairs:
+        return {}
+    tcols, scols = _cols(target), _cols(src)
+    pt, ps = str(target.parquet_path).replace("'", "''"), str(src.parquet_path).replace("'", "''")
+
+    def norm(alias: str, c: str, numeric: bool) -> str:
+        x = f"{alias}.{q(c)}"
+        return f"TRY_CAST(TRIM(CAST({x} AS VARCHAR)) AS DOUBLE)" if numeric else f"UPPER(TRIM(CAST({x} AS VARCHAR)))"
+
+    out: dict[tuple[str, str], float] = {}
+    try:
+        with duckdb.connect(":memory:") as con:
+            # the two files may share column names: give each side its own prefix
+            tsel = ", ".join(f"{q(c)} AS {q('t_' + c)}" for c in tcols)
+            ssel = ", ".join(f"{q(c)} AS {q('s_' + c)}" for c in scols)
+            con.execute(
+                f"CREATE TEMP TABLE j AS SELECT * FROM (SELECT {tsel} FROM read_parquet('{pt}')) t "
+                f"JOIN (SELECT {ssel} FROM read_parquet('{ps}')) s ON {norm('t', 't_' + tkey, False)} = {norm('s', 's_' + skey, False)} "
+                "LIMIT 50000"
+            )
+            n = con.execute("SELECT COUNT(*) FROM j").fetchone()[0]
+            if not n:
+                return {}
+            for i in range(0, len(pairs), 100):
+                chunk = pairs[i : i + 100]
+                exprs = []
+                for tc, sc in chunk:
+                    fams = {_family(tcols[tc]), _family(scols[sc])}
+                    numeric = "numeric" in fams and fams <= {"numeric", "string"}
+                    a, b = norm("j", "t_" + tc, numeric), norm("j", "s_" + sc, numeric)
+                    exprs.append(f"SUM(CASE WHEN {a} IS NOT DISTINCT FROM {b} THEN 1 ELSE 0 END)")
+                got = con.execute(f"SELECT {', '.join(exprs)} FROM j").fetchone()
+                for (tc, sc), hit in zip(chunk, got, strict=True):
+                    out[(tc, sc)] = (hit or 0) / n
+    except duckdb.Error:
+        return {}
+    return out
+
+
+def _no_header(d: Dataset) -> bool:
+    return bool((d.parse_info or {}).get("header_auto"))
+
+
+def name_suggestions(db: Session, run: QARun, d: Dataset) -> dict:
+    """Names for the columns of a source without a header row, taken from the target column holding the same data
+    (or, failing that, the target column at the same position when both have as many columns). Only a proposal."""
+    _, target = _files(db, run)
+    scols = list(_cols(d))
+    out = {"dataset": d.id, "no_header": _no_header(d), "columns": [], "names": ""}
+    if not target or d.role != "SOURCE":
+        return out
+    tcols = _cols(target)
+    m = overlap_matrix(d, target)
+    pairs = sorted(
+        (
+            (m.get((c, t), 0.0), c, t)
+            for c in scols
+            for t in tcols
+            if _family(_cols(d)[c]) == _family(tcols[t]) or "string" in (_family(_cols(d)[c]), _family(tcols[t]))
+        ),
+        key=lambda x: -x[0],
+    )
+    got: dict[str, tuple[str, str, float]] = {}
+    taken: set[str] = set()
+    for r, c, t in pairs:
+        if r < 0.6 or c in got or t in taken:
+            continue
+        got[c] = (t, f"{r:.0%} of its values are in the target column", r)
+        taken.add(t)
+    if len(scols) == len(tcols):
+        for i, (c, t) in enumerate(zip(scols, tcols, strict=True)):
+            if c not in got and t not in taken:
+                got[c] = (t, f"same position (column {i + 1})", 0.0)
+                taken.add(t)
+    for c in scols:
+        t = got.get(c)
+        out["columns"].append(
+            {
+                "column": c,
+                "suggested": t[0] if t else None,
+                "why": t[1] if t else "no target column holds this data",
+                "score": round(t[2], 3) if t else 0.0,
+            }
+        )
+    out["names"] = ", ".join(x["suggested"] or x["column"] for x in out["columns"])
+    return out
+
+
+_SUGGESTIONS: dict[tuple[str, str], dict] = {}
 
 
 def suggest(db: Session, run: QARun) -> dict:
+    """The suggested configuration (cached per run and set of files, so opening the Configure page again is instant)."""
     alias, src, target = _single(db, run)
+    key = (run.id, sha256_obj([src.fingerprint, target.fingerprint, src.alias, src.id, target.id, run.settings or {}]))
+    if key not in _SUGGESTIONS:
+        if len(_SUGGESTIONS) > 100:
+            _SUGGESTIONS.clear()
+        _SUGGESTIONS[key] = _suggest(db, run, alias, src, target)
+    return copy.deepcopy(_SUGGESTIONS[key])
+
+
+def _suggest(db: Session, run: QARun, alias: str, src: Dataset, target: Dataset) -> dict:
     tcols, scols = _cols(target), _cols(src)
     notes = []
+    matrix: dict[tuple[str, str], float] | None = None
+
+    def ov(tc: str, sc: str) -> float:  # share of the target column's values found in the source column
+        nonlocal matrix
+        if matrix is None:
+            matrix = overlap_matrix(target, src)
+        return matrix.get((tc, sc), 0.0)
 
     # key: a column that is unique and non-null in the source and whose values the target holds (only a proposal;
     # the target may well have duplicates: that is what the key tests check)
@@ -136,7 +281,7 @@ def suggest(db: Session, run: QARun) -> dict:
         tc_ = next((t for t in tcols if _norm(t) == _norm(sk)), None)
         why = "same name"
         if not tc_:
-            scored = sorted(((_overlap(target, t, src, sk), t) for t in tcols), reverse=True)
+            scored = sorted(((ov(t, sk), t) for t in tcols), reverse=True)
             if scored and scored[0][0] >= 0.6:
                 tc_, why = scored[0][1], f"{scored[0][0]:.0%} of the target values are in the source"
         if tc_:
@@ -146,40 +291,80 @@ def suggest(db: Session, run: QARun) -> dict:
                 "uniqueness is only checked for columns configured as the key."
             )
             break
+    if _no_header(src):
+        notes.append(
+            f"{alias} has no header row, so its columns are named COL_1, COL_2 ... and were paired with the target columns by their "
+            "data. Check the pairs; on the Data files tab you can also give the columns their real names."
+        )
     if not keys:
         notes.append("No key was suggested: no column is unique in both files. Choose the key (or composite key) yourself.")
 
     key_targets = {k["target"].upper() for k in keys}
     used = {k["source"].upper() for k in keys}
-    found: dict[str, tuple[str, str]] = {}
+    found: dict[str, dict] = {}  # target column -> {source, why, confidence, alternatives}
     for tc in tcols:  # same name (ignoring case, spaces and underscores), then a very similar name
         if tc.upper() in key_targets:
             continue
         c = next((c for c in scols if _norm(c) == _norm(tc) and c.upper() not in used), None)
-        why = "same name"
+        why, conf = "same name", "HIGH"
         if not c:
             free = [c for c in scols if c.upper() not in used]
             close = difflib.get_close_matches(_norm(tc), [_norm(c) for c in free], n=1, cutoff=0.85)
             c = next((x for x in free if close and _norm(x) == close[0]), None)
-            why = "similar name"
+            why, conf = "similar name", "MEDIUM"
             if not c and (hit := best_match(tc, free, cutoff=0.9)):  # CUST_NM ~ CUSTOMER_NAME (Python column-name model)
                 c, why = hit[0], f"alike name ({hit[1]:.0%}, column-name model)"
         if c:
-            found[tc] = (c, why)
+            found[tc] = {"source": c, "why": why, "confidence": conf, "alternatives": []}
             used.add(c.upper())
-    for tc, tt in tcols.items():  # different names: a free source column of the same kind holding the same values
+
+    # different names: a free source column of the same kind holding the same values. With a key, the records are
+    # matched and the pair whose values agree record by record wins, so two columns with the same set of values (a status
+    # and a type, say) are told apart; the best pairs are taken first.
+    cands = []
+    for tc, tt in tcols.items():
         if tc.upper() in key_targets or tc in found:
             continue
-        best = None
         for c, st in scols.items():
             if c.upper() in used or (_family(st) != _family(tt) and "string" not in (_family(st), _family(tt))):
                 continue
-            r = _overlap(target, tc, src, c)
-            if r >= 0.6 and (not best or r > best[0]):
-                best = (r, c)
-        if best:
-            found[tc] = (best[1], f"{best[0]:.0%} of its values are in the source")
-            used.add(best[1].upper())
+            r = ov(tc, c)
+            if r >= 0.6:
+                cands.append((tc, c, r))
+    named = [(tc, f["source"]) for tc, f in found.items() if f["confidence"] != "HIGH"]
+    agree = row_agreement(target, src, keys[0]["target"], keys[0]["source"], [(tc, c) for tc, c, _ in cands] + named) if keys else {}
+    score = {(tc, c): (agree.get((tc, c), r) if agree else r) for tc, c, r in cands}
+    for tc, c, r in sorted(cands, key=lambda x: (-score[(x[0], x[1])], -x[2])):
+        if tc in found or c.upper() in used:
+            continue
+        s_ = score[(tc, c)]
+        why = f"{r:.0%} of its values are in the source"
+        if agree:
+            why += f"; {agree.get((tc, c), 0):.0%} of the records match by the key"
+        rivals = [c2 for t2, c2, _ in cands if t2 == tc and c2 != c and abs(score[(tc, c2)] - s_) <= 0.02]
+        conf = "HIGH" if s_ >= 0.9 and (agree or r >= 0.95) else "MEDIUM" if s_ >= 0.75 else "LOW"
+        if rivals:
+            conf = "LOW"
+        found[tc] = {"source": c, "why": why, "confidence": conf, "alternatives": rivals}
+        used.add(c.upper())
+    for tc, c in named:  # a similar name whose values also agree record by record is a sure pair
+        if agree.get((tc, c), 0) >= 0.9:
+            found[tc]["confidence"] = "HIGH"
+    if _no_header(src) and len(scols) == len(tcols):
+        # a source without a header row and as many columns as the target: what is left is paired by position
+        snames = list(scols)
+        for i, (tc, tt) in enumerate(tcols.items()):
+            c = snames[i]
+            if tc.upper() in key_targets or tc in found or c.upper() in used:
+                continue
+            if _family(scols[c]) == _family(tt) or "string" in (_family(scols[c]), _family(tt)):
+                found[tc] = {
+                    "source": c,
+                    "why": f"same position (column {i + 1}; the source has no header row)",
+                    "confidence": "LOW",
+                    "alternatives": [],
+                }
+                used.add(c.upper())
     columns, unpaired = [], []
     for tc, tt in tcols.items():
         if tc.upper() in key_targets:
@@ -187,19 +372,28 @@ def suggest(db: Session, run: QARun) -> dict:
         if tc not in found:
             unpaired.append(tc)
             continue
-        c, why = found[tc]
+        f = found[tc]
+        c = f["source"]
         fams = {_family(scols[c]), _family(tt)}
         compare = "NUMBER" if "numeric" in fams else "DATE" if "temporal" in fams else "TEXT"
-        columns.append(
-            {
-                "target": tc,
-                "source": f"{alias}.{c}",
-                "compare": compare,
-                "tolerance": 0.0,
-                "trim": False,
-                "case_insensitive": False,
-                "suggested_by": why,
-            }
+        col = {
+            "target": tc,
+            "source": f"{alias}.{c}",
+            "compare": compare,
+            "tolerance": 0.0,
+            "trim": False,
+            "case_insensitive": False,
+            "suggested_by": f["why"],
+            "confidence": f["confidence"],
+        }
+        if f["alternatives"]:
+            col["alternatives"] = [f"{alias}.{x}" for x in f["alternatives"]]
+        columns.append(col)
+    check = [c for c in columns if c["confidence"] == "LOW"]
+    if check:
+        notes.append(
+            f"{len(check)} pair(s) need a check ({', '.join(c['target'] for c in check)}): they were found by position or another "
+            "source column fits equally well. They are marked on the list below."
         )
     if unpaired:
         notes.append(f"No source column found for: {', '.join(unpaired)}. Pair them yourself or mark them as ignored.")
@@ -216,6 +410,41 @@ def suggest(db: Session, run: QARun) -> dict:
         "rules": [],
         "notes": notes,
     }
+
+
+def reusable(db: Session, run: QARun) -> dict | None:
+    """The most recent saved configuration of another standalone run in the same project whose files have the same layout
+    (the same target columns and the same source columns), adapted to this run's files; None when there is none.
+    Only offered: it is used when the user takes it and saves it."""
+    try:
+        alias, src, target = _single(db, run)
+    except ConfigError:
+        return None
+    layout = ({c.upper() for c in _cols(target)}, {c.upper() for c in _cols(src)})
+    others = db.scalars(
+        select(QARun)
+        .where(QARun.mode == "STANDALONE", QARun.project == run.project, QARun.id != run.id, QARun.comparison.is_not(None))
+        .order_by(QARun.updated_at.desc())
+        .limit(50)
+    )
+    for o in others:
+        sources, tgt = _files(db, o)
+        if len(sources) != 1 or not tgt:
+            continue
+        ((oalias, osrc),) = sources.items()
+        if ({c.upper() for c in _cols(tgt)}, {c.upper() for c in _cols(osrc)}) != layout:
+            continue
+        cfg = copy.deepcopy(o.comparison)
+        cfg["sources"] = [alias]
+        for c in cfg.get("columns") or []:
+            if str(c.get("source", "")).startswith(f"{oalias}."):
+                c["source"] = f"{alias}." + c["source"].split(".", 1)[1]
+        try:
+            norm = normalize(db, run, cfg)
+        except ConfigError:
+            continue
+        return {"run_id": o.id, "name": o.name, "saved_at": o.updated_at.isoformat() if o.updated_at else None, "config": norm}
+    return None
 
 
 # ------------------------------------------------------------------ validation of a configuration

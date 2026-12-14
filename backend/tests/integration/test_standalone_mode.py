@@ -483,3 +483,147 @@ def test_standalone_defects_are_one_per_problem_not_one_per_test(client):
     records = [d for d in ds if "missing from the target" in d["title"]]
     assert len(records) == 1 and "unexpected records" in records[0]["title"]
     assert sorted(t for d in ds for t in d["test_case_ids"]) == sorted(failed)  # every failed test is in exactly one
+
+
+def test_a_source_without_a_header_row_is_detected_and_paired_with_the_target_by_its_data(client):
+    """The first row of a headerless source is a record: it is kept, the columns are named COL_1 ... and each target column
+    is paired with the source column holding the same data, as it would be with the real names."""
+    lines = (SA / "customers_source.csv").read_text().splitlines()
+    rid = _new(client, "Headerless source")
+    d = _upload(client, rid, "sources", "customers_noheader.csv", ("\n".join(lines[1:]) + "\n").encode())
+    assert [c["name"] for c in d["columns"]] == [f"COL_{i}" for i in range(1, 8)]
+    assert d["row_count"] == len(lines) - 1 and d["parse_info"]["header_auto"] is True
+    _upload(client, rid, "target", "customer_dim_target.csv")
+    assert client.post(f"/api/runs/{rid}/profile").status_code == 200
+    cfg, notes = _suggested(client, rid)
+    pairs = {c["target"]: c["source"].split(".", 1)[1] for c in cfg["columns"]}
+    real = lines[0].split(",")
+    want = {
+        "FIRST_NAME": "FIRST_NAME",
+        "LAST_NAME": "LAST_NAME",
+        "EMAIL": "EMAIL",
+        "SEGMENT": "SEGMENT",
+        "CREDIT_LIMIT": "CREDIT_LIMIT",
+        "JOINED_ON": "JOIN_DATE",
+    }
+    for t, s in want.items():
+        assert pairs.get(t) == f"COL_{real.index(s) + 1}", (t, pairs)
+    assert cfg["keys"] == [{"target": "CUST_ID", "source": "COL_1"}]
+    assert any("no header row" in n for n in notes)
+
+    # names for the columns, from the target, which can be applied by reading the file again
+    sug = client.get(f"/api/runs/{rid}/datasets/{d['id']}/name-suggestions").json()
+    by = {x["column"]: x["suggested"] for x in sug["columns"]}
+    assert by["COL_1"] == "CUST_ID" and by["COL_7"] == "JOINED_ON" and by["COL_4"] == "EMAIL"
+    r = client.post(f"/api/runs/{rid}/datasets/{d['id']}/read-options", json={"header": "no", "column_names": sug["names"]})
+    assert r.status_code == 200, r.text
+    assert [c["name"] for c in r.json()["dataset"]["columns"]][:2] == ["CUST_ID", "FIRST_NAME"] and r.json()["dataset"]["row_count"] == 10
+
+    # the run works end to end; the source has no header row, which is fine for a source
+    _save(client, rid, _suggested(client, rid)[0])
+    ex = _run(client, rid)
+    assert ex["summary"]["PASS"] > 0
+
+
+def test_a_target_without_a_header_row_fails_the_file_check(client):
+    lines = (SA / "customer_dim_target.csv").read_text().splitlines()
+    rid = _new(client, "Headerless target")
+    _upload(client, rid, "sources", "customers_source.csv")
+    t = _upload(client, rid, "target", "target_noheader.csv", ("\n".join(lines[1:]) + "\n").encode())
+    assert t["parse_info"]["header_auto"] is True and t["columns"][0]["name"] == "COL_1"
+    assert client.post(f"/api/runs/{rid}/profile").status_code == 200
+    cfg, _ = _suggested(client, rid)
+    assert {c["source"].split(".")[1] for c in cfg["columns"]} >= {"FIRST_NAME", "EMAIL"}  # paired by data the other way round too
+    _save(client, rid, cfg)
+    ex = _run(client, rid)
+    head = [r for r in ex["results"] if "no header row" in (r.get("message") or r.get("actual") or "")]
+    assert head and head[0]["status"] == "FAIL", [
+        (r["status"], r.get("actual")) for r in ex["results"] if "header" in (r.get("title") or "").lower()
+    ]
+
+
+def test_a_file_with_a_header_row_is_still_read_with_it():
+    from app.services.datasets import first_row_is_data
+
+    assert not first_row_is_data([["CUSTOMER_ID", "Name", "Amount"], ["C1", "A", "1"], ["C2", "B", "2"]])
+    assert first_row_is_data([["C1", "Asha", "10.5"], ["C2", "Ravi", "3"], ["C3", "Meera", "7"]])
+    assert first_row_is_data([["C101", "Asha Rao", "RETAIL", "asha@example.com"], ["C102", "Ravi", "CORPORATE", "r@example.com"]])
+    assert not first_row_is_data([["only one row"]])
+
+
+def test_files_are_profiled_at_upload_and_the_profile_is_reused(client):
+    rid = _new(client, "Profile at upload")
+    _upload(client, rid, "sources", "customers_source.csv")
+    _upload(client, rid, "target", "customer_dim_target.csv")
+    before = client.get(f"/api/runs/{rid}/profiles").json()
+    assert all(x["profile"] and x["profile"]["columns"] for x in before)  # ready before "Read and profile"
+    assert client.post(f"/api/runs/{rid}/profile").status_code == 200
+    after = client.get(f"/api/runs/{rid}/profiles").json()
+    assert [x["profile"] for x in after] == [x["profile"] for x in before]
+    from sqlalchemy import text
+
+    from app.db import get_engine
+
+    with get_engine().connect() as con:  # one profile per file: nothing was computed again
+        ids = [x["dataset"]["id"] for x in after]
+        n = con.execute(text("SELECT COUNT(*) FROM qa_dataset_profiles WHERE dataset_id IN (:a, :b)"), {"a": ids[0], "b": ids[1]}).scalar()
+    assert n == 2
+    assert client.get(f"/api/runs/{rid}").json()["status"] == "DATASETS_PROFILED"
+
+
+def _two_status_files(n=40, key=True):
+    import random
+
+    rnd = random.Random(7)
+    rows = [(f"K{i:03d}", rnd.choice("ABC"), rnd.choice("ABC")) for i in range(n)]
+    tgt = "ID,STATUS_X,STATUS_Y\n" + "".join(f"{k if key else 'K'},{a},{b}\n" for k, a, b in rows)
+    src = "".join(f"{k if key else 'K'},{b},{a}\n" for k, a, b in rows)  # no header row; the two status columns swapped
+    return src.encode(), tgt.encode()
+
+
+def test_columns_with_the_same_values_are_told_apart_record_by_record_through_the_key(client):
+    src, tgt = _two_status_files()
+    rid = _new(client, "Two status columns")
+    _upload(client, rid, "sources", "s.csv", src)
+    _upload(client, rid, "target", "t.csv", tgt)
+    assert client.post(f"/api/runs/{rid}/profile").status_code == 200
+    cfg, _ = _suggested(client, rid)
+    pairs = {c["target"]: (c["source"].split(".")[1], c["confidence"]) for c in cfg["columns"]}
+    assert pairs == {"STATUS_X": ("COL_3", "HIGH"), "STATUS_Y": ("COL_2", "HIGH")}, pairs
+
+
+def test_without_a_key_an_equally_good_other_column_is_flagged_for_a_check(client):
+    src, tgt = _two_status_files(key=False)
+    rid = _new(client, "Two status columns, no key")
+    _upload(client, rid, "sources", "s.csv", src)
+    _upload(client, rid, "target", "t.csv", tgt)
+    assert client.post(f"/api/runs/{rid}/profile").status_code == 200
+    cfg, notes = _suggested(client, rid)
+    low = [c for c in cfg["columns"] if c["target"].startswith("STATUS")]
+    assert low and all(c["confidence"] == "LOW" and c.get("alternatives") for c in low), low
+    assert any("need a check" in n for n in notes)
+
+
+def test_a_saved_configuration_is_offered_for_files_with_the_same_layout(client):
+    rid1 = _standalone_run(client)
+    cfg, _ = _suggested(client, rid1)
+    cfg["ignore_target"] = ["LOAD_TS"]
+    cfg["not_null"] = ["EMAIL"]
+    _save(client, rid1, cfg)
+    rid2 = _new(client, "Next load")
+    _upload(
+        client,
+        rid2,
+        "sources",
+        "customers_source.csv",
+        (SA / "customers_source.csv").read_bytes() + b"C099,New,Person,np@example.com,RETAIL,1.00,2024-09-09\n",
+    )
+    _upload(client, rid2, "target", "customer_dim_target.csv")
+    g = client.get(f"/api/runs/{rid2}/standalone/config").json()
+    assert g["reuse"]["run_id"] == rid1 and g["reuse"]["config"]["not_null"] == ["EMAIL"]
+    assert g["reuse"]["config"]["ignore_target"] == ["LOAD_TS"]
+    # another layout: nothing to reuse
+    rid3 = _new(client, "Other layout")
+    _upload(client, rid3, "sources", "customers_source.csv")
+    _upload(client, rid3, "target", "t.csv", b"A,B\n1,2\n")
+    assert client.get(f"/api/runs/{rid3}/standalone/config").json().get("reuse") is None

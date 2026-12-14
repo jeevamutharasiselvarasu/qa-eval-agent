@@ -451,3 +451,6 @@ table.t td { padding: 10px; }
 .ai-mode:hover:not(:disabled) { border-color: var(--accent); }
 .ai-mode.on { border: 2px solid var(--mint); padding: 13px 15px; box-shadow: var(--glow); }
 .ai-mode:disabled { cursor: default; opacity: .85; }
+
+/* a suggested column pair that needs a check */
+.cfg-table tr.row-check td { background: color-mix(in srgb, var(--blocked) 8%, transparent); }

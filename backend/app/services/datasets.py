@@ -6,7 +6,9 @@ DuckDB/PyArrow (no full pandas load by default).
 
 from __future__ import annotations
 
+import csv
 import itertools
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -75,6 +77,55 @@ def _column_names(opts: dict) -> list[str]:
     return names
 
 
+# ------------------------------------------------------------------ header row detection
+_NUM = re.compile(r"^[+-]?(\d+([.,]\d+)*|\.\d+)([eE][+-]?\d+)?%?$")
+_DATE = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}([ T]\d{1,2}:\d{2}(:\d{2})?)?")
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _shape(v: str) -> str:
+    """Letters → A, digits → 9, runs collapsed: C101 and C205 share the shape A9."""
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"[A-Za-z]", "A", re.sub(r"\d", "9", v)))
+
+
+def first_row_is_data(rows: list[list]) -> bool:
+    """True when the first row looks like a record rather than column names.
+
+    A field counts as a value when it is a number, a date or an email address, when it has digits and the same shape
+    as most values below it (C101 above C102, C103 ...), or when the same value occurs again below it. The row is data
+    when at least half of its non-blank fields are values. Column names (CUSTOMER_ID, Amount, ...) match none of these."""
+    if len(rows) < 2:
+        return False
+    first, rest = rows[0], rows[1:]
+    filled = values = 0
+    for i, f in enumerate(first):
+        if f is None or str(f).strip() == "":
+            continue
+        filled += 1
+        if not isinstance(f, str):  # Excel: a number or a date cell is never a column name
+            values += 1
+            continue
+        f = f.strip()
+        col = [str(r[i]).strip() for r in rest if i < len(r) and r[i] is not None and str(r[i]).strip()]
+        if _NUM.match(f) or _DATE.match(f) or _EMAIL.match(f) or f in col:
+            values += 1
+        elif re.search(r"\d", f) and col and sum(_shape(x) == _shape(f) for x in col) / len(col) >= 0.5:
+            values += 1
+    return filled > 0 and values * 2 >= filled
+
+
+def _peek_csv(src: Path, delim: str, n: int = 51) -> list[list[str]]:
+    try:
+        with open(src, newline="", encoding="utf-8-sig", errors="replace") as f:
+            return [r for r in itertools.islice(csv.reader(f, delimiter=delim), n) if r]
+    except (OSError, csv.Error):
+        return []
+
+
+def auto_names(n: int) -> list[str]:
+    return [f"COL_{i + 1}" for i in range(n)]
+
+
 # ------------------------------------------------------------------ parsers
 Parser = Callable[[Path, Path, dict], str | None]  # returns sheet name if applicable
 
@@ -89,13 +140,6 @@ def _con() -> duckdb.DuckDBPyConnection:
 def parse_csv(src: Path, out: Path, opts: dict) -> dict:
     header_opt, names = _header_option(opts), _column_names(opts)
     header = True if header_opt is None else header_opt  # default: the first row holds the column names
-    args = ["auto_detect=true", "sample_size=-1", f"header={'true' if header else 'false'}"]
-    if opts.get("delimiter"):
-        args.append(f"delim={_lit(opts['delimiter'])}")
-    if opts.get("all_varchar"):
-        args.append("all_varchar=true")
-    if names:
-        args.append("names=[" + ", ".join(_lit(n) for n in names) + "]")
     with _con() as c:
         sniff = None
         try:
@@ -106,6 +150,18 @@ def parse_csv(src: Path, out: Path, opts: dict) -> dict:
             ).fetchone()
         except duckdb.Error:
             pass
+        header_auto = False
+        if header_opt is None and not names:  # detect a file without a header row: name its columns COL_1, COL_2 ...
+            peek = _peek_csv(src, opts.get("delimiter") or (sniff[0] if sniff else ","))
+            if first_row_is_data(peek):
+                header, header_auto, names = False, True, auto_names(len(peek[0]))
+        args = ["auto_detect=true", "sample_size=-1", f"header={'true' if header else 'false'}"]
+        if opts.get("delimiter"):
+            args.append(f"delim={_lit(opts['delimiter'])}")
+        if opts.get("all_varchar"):
+            args.append("all_varchar=true")
+        if names:
+            args.append("names=[" + ", ".join(_lit(n) for n in names) + "]")
         c.execute(f"COPY (SELECT * FROM read_csv({_lit(src)}, {', '.join(args)})) TO {_lit(out)} (FORMAT parquet)")
         cols = [r[0] for r in c.execute(f"DESCRIBE SELECT * FROM read_parquet({_lit(out)})").fetchall()]
     if names and len(names) != len(cols):
@@ -119,7 +175,13 @@ def parse_csv(src: Path, out: Path, opts: dict) -> dict:
             if d in cols[0]:
                 _raise_ragged(src, d)
     delim = opts.get("delimiter") or (sniff[0] if sniff else ",")
-    info = {"delimiter": delim, "header": header, "header_detected": bool(sniff[1]) if sniff else None, "column_names_given": bool(names)}
+    info = {
+        "delimiter": delim,
+        "header": header,
+        "header_detected": False if header_auto else (bool(sniff[1]) if sniff else None),
+        "column_names_given": bool(names) and not header_auto,
+        "header_auto": header_auto,
+    }
     if sniff:  # how dates are written in the file (lost once they are read as dates); None = ISO
         info["date_format"] = sniff[2] or "%Y-%m-%d"
         info["timestamp_format"] = sniff[3] or "%Y-%m-%d %H:%M:%S"
@@ -199,16 +261,40 @@ def parse_xlsx(src: Path, out: Path, opts: dict) -> str:
         raise DatasetError("PARSE_FAILED", f"Sheet '{sheet}' not found; available: {wb.sheetnames}")
     ws = wb[sheet]
     rows = ws.iter_rows(values_only=True)
+    head = list(itertools.islice((r for r in rows if r is not None and any(v is not None for v in r)), 51))
+    rows = itertools.chain(head, rows)
     header = next(rows, None)
     if not header or all(h is None for h in header):
         raise DatasetError("EMPTY_FILE", "Sheet has no header row")
-    opts["_xlsx_facts"] = _header_facts(list(header))
-    names = []
-    for i, h in enumerate(header):
-        n = str(h).strip() if h is not None else f"column_{i + 1}"
-        while n in names:
-            n += "_dup"
-        names.append(n)
+    given, hopt = _column_names(opts), _header_option(opts)
+    if hopt is False or given or (hopt is None and first_row_is_data([list(r) for r in head])):
+        # no header row (said, or detected): the first row is a record; names given or COL_1, COL_2 ...
+        auto = hopt is None and not given
+        width = max(len(r) for r in head)
+        if given and len(given) != width:
+            raise DatasetError(
+                "PARSE_FAILED", f"{len(given)} column name(s) were given, but the sheet has {width} column(s): give one name per column"
+            )
+        names = given or auto_names(width)
+        if hopt is False or auto:
+            rows = itertools.chain([header], rows)
+        opts["_xlsx_facts"] = {
+            "header": not (hopt is False or auto),
+            "header_auto": auto,
+            "header_detected": False if auto else None,
+            "column_names_given": bool(given),
+            "original_columns": [],
+            "duplicate_columns": [],
+            "blank_columns": [],
+        }
+    else:
+        opts["_xlsx_facts"] = _header_facts(list(header))
+        names = []
+        for i, h in enumerate(header):
+            n = str(h).strip() if h is not None else f"column_{i + 1}"
+            while n in names:
+                n += "_dup"
+            names.append(n)
     writer = None
     batch: list[tuple] = []
 

@@ -122,4 +122,24 @@ describe('Configure (standalone)', () => {
     expect(ruleValue('NOT_BLANK', 'x')).toBeNull()
     expect(ruleValue('REGEX', '^a$')).toBe('^a$')
   })
+
+  it('marks pairs to check, lets you confirm one, and offers the configuration of a run with the same layout', async () => {
+    const low = { ...CONFIG, columns: [{ ...CONFIG.columns[0], confidence: 'LOW', alternatives: ['customers.AMT'] }, { ...CONFIG.columns[1], confidence: 'HIGH' }] }
+    const reuse = { run_id: 'RUN-OLD', name: 'Last week', saved_at: '2026-12-01T10:00:00', config: { ...CONFIG, not_null: ['NAME'] } }
+    api.get.mockImplementation(async (path) => path.endsWith('/standalone/config') ? { saved: false, config: low, notes: [], status: { config_problems: [] }, reuse }
+      : path.endsWith('/datasets') ? DATASETS : null)
+    api.post.mockResolvedValue(SCHEMA)
+    renderRunPage(<Configure />, { run: baseRun({ mode: 'STANDALONE', jira_key: '', standalone: { configured: false } }), path: 'configure' })
+    expect(await screen.findByText(/1 pair to check:/)).toBeInTheDocument()
+    expect(screen.getByText('check')).toBeInTheDocument()
+    expect(screen.getByText('sure')).toBeInTheDocument()
+    expect(screen.getByText(/also fits: AMT/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'The pair is right' }))
+    expect(await screen.findByText('confirmed')).toBeInTheDocument()
+    expect(screen.queryByText(/pair to check:/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Same file layout as an earlier run/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Use that configuration' }))
+    expect(await screen.findByText(/The configuration of RUN-OLD is loaded/)).toBeInTheDocument()
+    expect(screen.getByLabelText('NAME not null')).toBeChecked()
+  })
 })

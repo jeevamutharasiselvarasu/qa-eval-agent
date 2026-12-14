@@ -182,6 +182,18 @@ def reread_with_options(run_id: str, ds_id: str, body: ReadOptions, db: DB, p: A
     return {"unchanged": False, "dataset": row(new)}
 
 
+@router.get("/runs/{run_id}/datasets/{ds_id}/name-suggestions")
+def column_name_suggestions(run_id: str, ds_id: str, db: DB, p: Viewer):
+    """For a source read without a header row: a name for each column, from the target column holding the same data."""
+    from ...services import standalone
+
+    run = get_run(db, run_id, p)
+    d = db.get(Dataset, ds_id)
+    if not d or d.run_id != run_id:
+        raise HTTPException(404, "Dataset not found")
+    return standalone.name_suggestions(db, run, d)
+
+
 @router.post("/runs/{run_id}/datasets/sources")
 def upload_source(
     run_id: str,

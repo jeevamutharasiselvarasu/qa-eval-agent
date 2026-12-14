@@ -47,16 +47,18 @@ describe('Run bar (option C)', () => {
     expect([...go.options].map(o => o.value)).toEqual(['overview', 'requirements', 'studio', 'tests', 'results', 'report', 'dev-check', 'defects', 'not-covered', 'profiling', 'audit'])
   })
 
-  it('a standalone run lists no tools, on the hub or in the Go to menu', async () => {
-    const run = baseRun({ mode: 'STANDALONE', jira_key: null, standalone: { configured: true, built: true }, counts: { open_items: 0, executions: 0, reports: 0 } })
+  it('a standalone run lists only Data files and Audit, on the hub and in the Go to menu', async () => {
+    const run = baseRun({ mode: 'STANDALONE', jira_key: null, standalone: { configured: true, built: true }, counts: { open_items: 0, executions: 0, reports: 0, sources: 1, targets: 1, audit_events: 7 } })
     const { unmount } = open('overview', run)
     await screen.findByText('Steps')
-    expect(screen.queryByText('Tools')).not.toBeInTheDocument()
-    expect(screen.queryByText('Dev code check')).not.toBeInTheDocument()
+    expect(screen.getByText('Tools')).toBeInTheDocument()
+    expect(screen.getByTestId('tool-profiling')).toBeInTheDocument()
+    expect(screen.getByTestId('tool-audit')).toBeInTheDocument()
+    for (const k of ['dev-check', 'defects', 'not-covered']) expect(screen.queryByTestId(`tool-${k}`)).not.toBeInTheDocument()
     unmount()
     open('tests', run)
     const go = await screen.findByLabelText('Go to')
-    expect([...go.options].map(o => o.value)).toEqual(['overview', 'configure', 'tests', 'results', 'report'])
+    expect([...go.options].map(o => o.value)).toEqual(['overview', 'configure', 'tests', 'results', 'report', 'profiling', 'audit'])
   })
 
   it('the hub header shows the progress and the next step button', async () => {

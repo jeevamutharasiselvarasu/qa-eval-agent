@@ -7,14 +7,15 @@ const LABELS = { REQUIREMENTS: 'Requirements & answers', DATASETS: 'Source and t
   TEST_CASES: 'Test cases', EXECUTION_SETTINGS: 'Execution settings', TRANSFORMATION: 'SQL transformation' }
 
 export default function AuditTrail() {
-  const { runId } = useRun()
+  const { run, runId } = useRun()
+  const sa = run?.mode === 'STANDALONE'
   const [rows] = useLoad(() => api.get(`/runs/${runId}/audit`), [runId])
   const [hist] = useLoad(() => api.get(`/runs/${runId}/approvals`), [runId])
   const [q, setQ] = useState('')
   const shown = (rows || []).filter(r => !q || JSON.stringify(r).toLowerCase().includes(q.toLowerCase()))
   return (
     <div className="col">
-      <Card title="Approval decisions" sub="Every approval is tied to the exact content it covered; any later change makes it out of date." flush>
+      {!(sa && !hist?.history?.length) && <Card title="Approval decisions" sub="Every approval is tied to the exact content it covered; any later change makes it out of date." flush>
         {!hist?.history?.length ? <Empty>No decisions yet.</Empty> : (
           <div className="tw"><table className="t">
             <thead><tr><th>When</th><th>Item</th><th>Version</th><th>Decision</th><th>Reviewer</th><th>Reason</th></tr></thead>
@@ -23,7 +24,7 @@ export default function AuditTrail() {
                 <td className="small">{a.artifact_version}</td><td><Badge s={a.decision} /></td><td className="small">{a.reviewer}</td><td className="small">{a.reason}</td></tr>))}</tbody>
           </table></div>
         )}
-      </Card>
+      </Card>}
       <Card title="Audit trail" sub="Every state change, upload, approval, code version, execution and AI call is recorded with actor and timestamp."
         actions={<input placeholder="Filter…" value={q} onChange={e => setQ(e.target.value)} />} flush>
         {!rows ? <Loading /> : !shown.length ? <Empty>No events.</Empty> : (

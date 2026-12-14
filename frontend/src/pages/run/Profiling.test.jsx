@@ -69,4 +69,18 @@ describe('Data files (standalone)', () => {
     await act(async () => fireEvent.click(within(dlg).getByRole('button', { name: /Read the file again/ })))
     expect(within(dlg).getByText(/previous version is kept/)).toBeInTheDocument()
   })
+
+  it('a source without a header row: suggests names from the target data and applies them', async () => {
+    const NOH = { ...SRC, columns: [{ name: 'COL_1', type: 'string' }, { name: 'COL_2', type: 'string' }],
+      parse_info: { format: 'csv', delimiter: ',', header: false, header_auto: true, header_detected: false, options: {} } }
+    api.get.mockImplementation(async (p) => p.endsWith('/profiles') ? [{ dataset: NOH, profile: {} }, { dataset: TGT, profile: {} }]
+      : p.endsWith('/name-suggestions') ? { columns: [{ column: 'COL_1', suggested: 'CUST_ID', why: '100% of its values are in the target column' }, { column: 'COL_2', suggested: null, why: 'no target column holds this data' }], names: 'CUST_ID, COL_2' } : null)
+    api.post.mockResolvedValue({ unchanged: false, dataset: NOH })
+    renderRunPage(<Profiling />, { run: baseRun({ mode: 'STANDALONE', jira_key: '' }), path: 'profiling' })
+    expect(await screen.findByText(/no header row found \(columns named COL_1/)).toBeInTheDocument()
+    expect(await screen.findByText('CUST_ID')).toBeInTheDocument()
+    expect(screen.getByText('keep COL_2')).toBeInTheDocument()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Use these names' })))
+    expect(api.post).toHaveBeenCalledWith('/runs/RUN-1/datasets/DS-1/read-options', { delimiter: '', sheet_name: '', header: 'no', column_names: 'CUST_ID, COL_2' })
+  })
 })
