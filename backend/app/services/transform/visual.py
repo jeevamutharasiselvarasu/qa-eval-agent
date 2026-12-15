@@ -310,7 +310,16 @@ def sql_to_expr(sql_expr: str, qualify: dict[str, str] | None = None) -> dict:
         if isinstance(n, exp.Cast):
             return {"cast": conv(n.this), "to": n.to.sql("duckdb")}
         if isinstance(n, exp.Case):
-            out = {"case": [{"when": conv(i.this), "then": conv(i.args["true"])} for i in n.args.get("ifs", [])]}
+            subject = n.this  # CASE x WHEN 'A' THEN ...: each WHEN compares x with its value
+            out = {
+                "case": [
+                    {
+                        "when": {"op": "=", "args": [conv(subject), conv(i.this)]} if subject is not None else conv(i.this),
+                        "then": conv(i.args["true"]),
+                    }
+                    for i in n.args.get("ifs", [])
+                ]
+            }
             if n.args.get("default") is not None:
                 out["else"] = conv(n.args["default"])
             return out

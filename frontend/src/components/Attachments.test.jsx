@@ -45,4 +45,20 @@ describe('Attachments', () => {
     })
     expect(changed).toHaveBeenCalled()
   })
+
+  it('lists every row of the sheet with what it gave, not only the first five', async () => {
+    const rows = Array.from({ length: 20 }, (_, k) => ['stg.c', `S${k + 1}`, 'dw.CM', `T${k + 1}`, k < 18 ? 'Direct' : 'Lookup'])
+    const status = Object.fromEntries(rows.map((_, k) => [k + 2, k < 18 ? 'RULE' : 'QUESTION']))
+    const big = { roles: ROLES, attachments: [{ id: '1', filename: 'S2T.xlsx', kind: 'TABLE', status: 'READ', rules: 18, questions: 2, pages: 0, sheets: [
+      { name: 'Mapping', rows: 21, use: true, confirmed: false, header_row: 0, roles: { source_column: 'Source Field', target_column: 'Target Field', rule: 'Logic' },
+        target_table: null, target_tables: [], grid: [['Source Table', 'Source Field', 'Target Table', 'Target Field', 'Logic'], ...rows], row_status: status }] }] }
+    api.get.mockResolvedValue(big)
+    renderRunPage(<Attachments runId="RUN-1" canEdit onChanged={() => {}} />, { run: baseRun() })
+    fireEvent.click(await screen.findByRole('button', { name: 'Check the columns' }))
+    const dlg = screen.getByRole('dialog')
+    expect(within(dlg).getByText('T20')).toBeInTheDocument()
+    expect(within(dlg).getAllByText('rule')).toHaveLength(18)
+    expect(within(dlg).getAllByText('question')).toHaveLength(2)
+    expect(dlg).toHaveTextContent('20 rows below the header · 18 gave a column rule · 2 became a question')
+  })
 })

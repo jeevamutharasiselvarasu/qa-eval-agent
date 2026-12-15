@@ -89,10 +89,21 @@ function SheetEditor({ runId, att, sheet, roles, canEdit, onClose, onSaved }) {
             <option value="">All rows</option>{tables.map(t => <option key={t} value={t}>{t}</option>)}</select></label>}
         </div>
         <div className="tiny muted mt-s">The target column and either the source column or the rule are needed. A rule is used as SQL, read from common words ("Trim and convert to upper case"), or raised as a question.</div>
-        <div className="tw mt-s"><table className="t">
-          <thead><tr>{(grid[hr] || []).map((h, i) => <th key={i}>{h}{Object.entries(r).filter(([, v]) => v && v === h).map(([k]) => <div key={k}><Badge s="info">{roles[k]}</Badge></div>)}</th>)}</tr></thead>
-          <tbody>{grid.slice(hr + 1, hr + 6).map((row, i) => <tr key={i}>{row.map((c, j) => <td key={j} className="small">{c}</td>)}</tr>)}</tbody>
-        </table></div>
+        {(() => {
+          const body = grid.slice(hr + 1).map((row, i) => ({ row, n: hr + 2 + i })).filter(x => x.row.some(Boolean))
+          const st = sheet.row_status || {}
+          const saved = hr === (sheet.header_row ?? -1)  // the statuses belong to the header row that was read
+          const nRule = body.filter(x => st[x.n] === 'RULE').length, nQ = body.filter(x => st[x.n] === 'QUESTION').length
+          return <>
+            <div className="small mt-s"><b>{body.length}</b> row{body.length === 1 ? '' : 's'} below the header{saved && <> · <b>{nRule}</b> gave a column rule · <b>{nQ}</b> became a question</>}{sheet.rows > grid.length && <span className="muted"> · the first {grid.length} of {sheet.rows} rows are shown</span>}</div>
+            <div className="tw mt-s sheet-grid"><table className="t">
+              <thead><tr><th>Row</th>{saved && <th>Read as</th>}{(grid[hr] || []).map((h, i) => <th key={i}>{h}{Object.entries(r).filter(([, v]) => v && v === h).map(([k]) => <div key={k}><Badge s="info">{roles[k]}</Badge></div>)}</th>)}</tr></thead>
+              <tbody>{body.map(({ row, n }) => <tr key={n}><td className="tiny muted mono">{n}</td>
+                {saved && <td>{st[n] === 'RULE' ? <Badge s="PASS">rule</Badge> : st[n] === 'QUESTION' ? <Badge s="QUESTION">question</Badge> : <span className="tiny muted" title="No target column, or a row of another target table">not used</span>}</td>}
+                {row.map((c, j) => <td key={j} className="small">{c}</td>)}</tr>)}</tbody>
+            </table></div>
+          </>
+        })()}
       </>}
       {err && <div className="mt-s"><Alert kind="err">{err}</Alert></div>}
       {canEdit && <div className="row wrap gap-s mt"><span className="grow" /><button className="btn" onClick={onClose}>Cancel</button>

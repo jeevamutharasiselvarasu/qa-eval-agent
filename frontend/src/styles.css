@@ -460,3 +460,7 @@ table.t td { padding: 10px; }
 .keypair { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .kp-side { display: inline-flex; gap: 4px; align-items: center; background: var(--surface-2, #f3f5f9); border-radius: 6px; padding: 2px 6px; }
 .kp-role { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted, #6b7280); }
+
+/* every row of a mapping sheet, scrolling inside the dialog */
+.sheet-grid { max-height: 55vh; overflow: auto; }
+.sheet-grid thead th { position: sticky; top: 0; z-index: 1; }

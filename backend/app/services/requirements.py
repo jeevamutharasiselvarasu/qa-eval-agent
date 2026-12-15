@@ -166,7 +166,7 @@ def extract_rules(unit: TextUnit, provenance: str = "JIRA_EXPLICIT") -> list[Ext
             rf"\b({KEYLIST})\s+(?:together\s+)?(?:is|are|form|forms|make up|makes up)\s+the\s+"
             r"(?:(?:composite\s+)?(?:business|primary|natural)\s+key|composite\s+key)",
             s,
-        ) or re.search(rf"\b(?:business|primary|natural|composite)\s+key\b(?:\s+of\s+\w+)?\s+(?:is|are|=)\s+({KEYLIST})", s)
+        ) or re.search(rf"\b(?i:business|primary|natural|composite)\s+(?i:key)\b(?:\s+of\s+\w+)?\s*(?:is|are|=|:)\s*({KEYLIST})", s)
         if m:
             cols = re.findall(IDENT, m.group(1))
             add("BUSINESS_KEY", f"{' + '.join(cols)} {'is' if len(cols) == 1 else 'form'} the business key", {"columns": cols})
@@ -339,7 +339,7 @@ def attachment_requirements(att: dict, res: AnalysisResult, overrides: dict | No
                     }
                 )
                 continue
-            if not src and kind != "SQL":
+            if not src and not expr:  # no source column and no rule: nothing to build the column from
                 continue
             spec = {"target": tgt, "source_dataset": ds, "source_columns": src, "rule": rule or "direct"}
             for k in ("target_table", "data_type"):

@@ -196,3 +196,49 @@ def test_cloud_connector_downloads_and_reads_excel(monkeypatch):
     assert d.attachments[0]["parsed"]["sheets"][0]["rows"][1] == ["A", "A", "direct"]
     assert "attachment limit" in d.attachments[1]["skipped_reason"]
     _ = base64
+
+
+@pytest.mark.parametrize(
+    "rule, cols, sql",
+    [
+        ("Hardcode 'IN'", [], "'IN'"),
+        ("Hard coded value CRM", [], "'CRM'"),
+        ("Default value 0", [], "0"),
+        ("Set to 'Y'", [], "'Y'"),
+        ("Current date", [], "CURRENT_DATE"),
+        ("Sysdate", [], "CURRENT_DATE"),
+        ("Load timestamp", [], "CURRENT_TIMESTAMP"),
+        ("Null", [], "NULL"),
+        ("Concatenate first name and last name with a space", ["FIRST_NAME", "LAST_NAME"], "CONCAT_WS(' ', FIRST_NAME, LAST_NAME)"),
+        ("Concat with '-'", ["A", "B"], "CONCAT_WS('-', A, B)"),
+        ("Remove spaces", ["PHONE"], "REPLACE(PHONE, ' ', '')"),
+        (
+            "Map A to ACTIVE, I to INACTIVE",
+            ["STATUS"],
+            "CASE WHEN STATUS = 'A' THEN 'ACTIVE' WHEN STATUS = 'I' THEN 'INACTIVE' ELSE NULL END",
+        ),
+        (
+            "A -> Active, I -> Inactive, else Unknown",
+            ["S"],
+            "CASE WHEN S = 'A' THEN 'Active' WHEN S = 'I' THEN 'Inactive' ELSE 'Unknown' END",
+        ),
+        ("Y if CREDIT_LIMIT > 50000 else N", ["CREDIT_LIMIT"], "CASE WHEN CREDIT_LIMIT > 50000 THEN 'Y' ELSE 'N' END"),
+        ("If AMT > 0 then 'CR' else 'DR'", ["AMT"], "CASE WHEN AMT > 0 THEN 'CR' ELSE 'DR' END"),
+        ("Years between DOB and today", ["DOB"], "DATE_DIFF('year', DOB, CURRENT_DATE)"),
+        ("Age from DOB", ["DOB"], "DATE_DIFF('year', DOB, CURRENT_DATE)"),
+        ("First 3 characters", ["CODE"], "LEFT(CAST(CODE AS VARCHAR), 3)"),
+        ("Pad with leading zeros to 10", ["ACCT"], "LPAD(CAST(ACCT AS VARCHAR), 10, '0')"),
+        ("Multiply by 100", ["RATE"], "RATE * 100"),
+        ("Trim and convert to upper case", ["NAME"], "UPPER(TRIM(NAME))"),
+        ("Default 0 if null", ["AMT"], "COALESCE(AMT, 0)"),
+    ],
+)
+def test_common_mapping_sheet_phrases_are_turned_into_sql(rule, cols, sql):
+    assert at.rule_from_words(rule, cols) == sql
+
+
+@pytest.mark.parametrize(
+    "rule, cols", [("System user", []), ("Lookup from the region table", ["REGION_ID"]), ("Y if OTHER_COL > 5 else N", ["X"])]
+)
+def test_phrases_that_are_not_understood_stay_questions(rule, cols):
+    assert at.rule_from_words(rule, cols) is None

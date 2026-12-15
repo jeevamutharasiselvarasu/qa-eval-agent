@@ -30,6 +30,7 @@ MAX_ROWS = 3000
 MAX_COLS = 60
 MAX_TEXT = 300_000
 MAX_SEGMENTS = 4000
+GRID_ROWS = 1000  # rows of a sheet sent to the Requirements step to show and check
 
 ROLES = {
     "source_table": [
@@ -440,8 +441,129 @@ FILLER = {
 }
 
 
+def _lit(v: str) -> str:
+    """A value from a mapping sheet as a SQL literal: a number stays a number, anything else is quoted text."""
+    v = v.strip().strip(".")
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+        v = v[1:-1]
+    elif re.fullmatch(r"-?\d+(?:\.\d+)?", v):
+        return v
+    return "'" + v.replace("'", "''") + "'"
+
+
+TODAY = r"(?:current|system|today'?s?|load|run|sys)\s*(?:date|day)|today|sysdate|getdate\(\)|current_date|date of (?:the )?load"
+NOW = (
+    r"(?:current|system|load|run)\s*(?:timestamp|date\s*time|datetime|time)|now(?:\(\))?|sysdatetime|systimestamp|current_timestamp"
+    r"|getdate\(\)\s*with time"
+)
+_VAL = r"'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?|[A-Za-z0-9_\-]+"
+
+
+def _special(rule: str, source_cols: list[str]) -> str | None:
+    """Phrases that are a whole rule on their own: a constant, the load date, a decode, an if / else, an age, a part of
+    the text. Returns SQL over the source column(s) or None."""
+    r = rule.strip().rstrip(".").strip()
+    t = r.lower()
+    c = source_cols[0] if source_cols else None
+    # a constant value: Hardcode 'IN' / Default value CRM / Set to 'Y' / Constant 0 / Always 'N'
+    m = re.fullmatch(
+        rf"(?:hard[\s-]*code(?:d)?(?:\s+(?:value|as|to|with))?|constant(?:\s+value)?|fixed(?:\s+value)?|always|set\s+(?:to|as)"
+        rf"|default(?:\s+value)?(?:\s+(?:to|as|of))?|populate\s+(?:with|as)|value)\s*[:=]?\s*({_VAL})",
+        r,
+        re.I,
+    )
+    if m and not (c and re.search(r"\b(null|empty|blank|missing)\b", t)):
+        return _lit(m.group(1))
+    if re.fullmatch(rf"(?:populate\s+(?:with\s+)?|set\s+(?:to\s+)?|use\s+)?(?:the\s+)?(?:{NOW})", t):
+        return "CURRENT_TIMESTAMP"
+    if re.fullmatch(rf"(?:populate\s+(?:with\s+)?|set\s+(?:to\s+)?|use\s+)?(?:the\s+)?(?:{TODAY})", t):
+        return "CURRENT_DATE"
+    if re.fullmatch(r"(?:set\s+(?:to\s+)?|always\s+|leave\s+(?:it\s+)?)?(?:null|blank|empty)", t):
+        return "NULL"
+    if not c:
+        return None
+    # if / else: 'Y' if CREDIT_LIMIT > 50000 else 'N' / If X > 5 then 'A' else 'B'
+    m = re.fullmatch(rf"({_VAL})\s+(?:if|when)\s+(.+?)[\s,]+(?:else|otherwise)\s+({_VAL})", r, re.I) or re.fullmatch(
+        rf"(?:if|when)\s+(.+?)\s+then\s+({_VAL})[\s,]+(?:else|otherwise)\s+({_VAL})", r, re.I
+    )
+    if m:
+        yes, cond, no = (m.group(1), m.group(2), m.group(3)) if not re.match(r"(?i)if|when", r) else (m.group(2), m.group(1), m.group(3))
+        cond = re.sub(r"(?i)\b(is|equals?)\b\s*", "= ", cond).replace("= =", "=")
+        cond = re.sub(r"(?i)\bgreater than\b", ">", re.sub(r"(?i)\bless than\b", "<", cond)).replace("= >", ">").replace("= <", "<")
+        if _sql_ok(cond, source_cols):
+            return f"CASE WHEN {cond} THEN {_lit(yes)} ELSE {_lit(no)} END"
+    # decode: Map A to ACTIVE, I to INACTIVE (else / otherwise X)
+    if re.match(r"(?i)\s*(map|decode|translate|convert|code)\b", r) or re.search(r"(?i)\b\w+\s*(?:->|=>)\s*\w+", r):
+        body = re.sub(r"(?i)^\s*(?:map(?:ping)?|decode|translate|convert|code)s?\b(?:\s+(?:values?|codes?))?\s*:?", "", r)
+        other = None
+        mo = re.search(rf"(?i)[,;]?\s*(?:else|otherwise|others?|all other values?|anything else)\s*(?:to|as|->|=|:)?\s*({_VAL})\s*$", body)
+        if mo:
+            other, body = mo.group(1), body[: mo.start()]
+        pairs = re.findall(rf"({_VAL})\s*(?:->|=>|=|:|\bto\b|\bas\b|\bmeans\b)\s*({_VAL})", body, re.I)
+        rest = re.sub(rf"({_VAL})\s*(?:->|=>|=|:|\bto\b|\bas\b|\bmeans\b)\s*({_VAL})", "", body, flags=re.I)
+        if len(pairs) >= 1 and not re.sub(r"[\s,;]|\band\b", "", rest, flags=re.I):
+            whens = " ".join(f"WHEN {c} = {_lit(a)} THEN {_lit(b)}" for a, b in pairs)
+            return f"CASE {whens} ELSE {_lit(other) if other else 'NULL'} END"
+    # age / difference in time: Years between DOB and today / Age from DOB / Days between A and B
+    m = re.fullmatch(
+        r"(?:calculate\s+)?(?:the\s+)?(?:number of\s+)?(years?|months?|days?)\s+(?:between|from|since)\s+(\w+)"
+        r"(?:\s+(?:and|to|till|until)\s+(\w+))?",
+        t,
+    )
+    if m or re.fullmatch(
+        r"(?:calculate\s+)?age(?:\s+(?:in years\s+)?(?:from|using|based on)\s+\w+)?(?:\s+(?:as of|till|until)\s+today)?", t
+    ):
+        unit = m.group(1).rstrip("s") if m else "year"
+        cols = {x.lower(): x for x in source_cols}
+        a = cols.get(m.group(2)) if m else c
+        b = (cols.get(m.group(3)) if m and m.group(3) and m.group(3) not in ("today", "now", "sysdate") else None) if m else None
+        if a and (not m or not m.group(3) or b or m.group(3) in ("today", "now", "sysdate")):
+            return f"DATE_DIFF('{unit}', {a}, {b or 'CURRENT_DATE'})"
+    # a part of the text: first / last N characters, left / right N
+    m = re.fullmatch(
+        r"(?:take\s+|keep\s+)?(?:the\s+)?(first|last|left|right)(?:most)?\s+(\d+)\s*(?:characters?|chars?|digits?|letters?)?", t
+    )
+    if m:
+        return f"{'LEFT' if m.group(1) in ('first', 'left') else 'RIGHT'}(CAST({c} AS VARCHAR), {m.group(2)})"
+    m = re.fullmatch(
+        r"(?:left\s+)?pad(?:ded)?\s+(?:with\s+)?(?:leading\s+)?zeros?\s+(?:to\s+)?(\d+)(?:\s+(?:digits?|characters?|chars?))?", t
+    )
+    if m:
+        return f"LPAD(CAST({c} AS VARCHAR), {m.group(1)}, '0')"
+    if re.fullmatch(r"(?:remove|strip|delete)\s+(?:all\s+)?(?:the\s+)?(?:spaces|blanks|white\s*spaces?)(?:\s+in between)?", t):
+        return f"REPLACE({c}, ' ', '')"
+    if re.fullmatch(r"(?:remove|strip|delete)\s+(?:all\s+)?(?:the\s+)?special\s+characters?", t):
+        return f"REGEXP_REPLACE({c}, '[^A-Za-z0-9 ]', '', 'g')"
+    m = re.fullmatch(r"(?:remove|strip|delete)\s+(?:all\s+)?(?:the\s+)?(hyphens?|dashes?|commas?|dots?|periods?)", t)
+    if m:
+        ch = {"h": "-", "d": "-", "c": ",", "p": "."}[m.group(1)[0]] if not m.group(1).startswith("dot") else "."
+        return f"REPLACE({c}, '{ch}', '')"
+    m = re.fullmatch(r"(multiply|multiplied|divide|divided)\s+(?:it\s+)?by\s+(\d+(?:\.\d+)?)", t)
+    if m:
+        return f"{c} {'*' if m.group(1).startswith('mult') else '/'} {m.group(2)}"
+    if re.fullmatch(r"(?:take\s+(?:the\s+)?)?absolute(?:\s+value)?", t):
+        return f"ABS({c})"
+    return None
+
+
+def _sql_ok(cond: str, source_cols: list[str]) -> bool:
+    """A condition from a sheet that parses as SQL and only names the row's source columns."""
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        tree = sqlglot.parse_one(cond, read="duckdb")
+    except Exception:  # noqa: BLE001
+        return False
+    cols = {x.name.upper() for x in tree.find_all(exp.Column)}
+    return bool(tree.find(exp.Predicate)) and bool(cols) and cols <= {x.upper() for x in source_cols}
+
+
 def rule_from_words(rule: str, source_cols: list[str]) -> str | None:
     """A common mapping-sheet phrase as SQL over the source column(s); None when the words are not fully understood."""
+    sp = _special(rule, source_cols)
+    if sp:
+        return sp
     if not source_cols:
         return None
     t = rule.strip().lower()
@@ -449,10 +571,34 @@ def rule_from_words(rule: str, source_cols: list[str]) -> str | None:
     words = re.findall(r"[a-z]+|\d+(?:\.\d+)?|'[^']*'", t)
     known = set()
     expr = c
-    if len(source_cols) > 1 and re.search(r"\b(concat\w*|combine|join(ed)?)\b", t):
-        sep = " " if re.search(r"\bspace\b", t) else ""
+    if len(source_cols) > 1 and re.search(r"\b(concat\w*|combine\w*|join(ed)?|merge\w*|append\w*)\b", t):
+        sep = " " if re.search(r"\bspace\b", t) else ", " if re.search(r"\bcomma\b", t) else ""
+        ms = re.search(r"(?:with|by|using|separated by|separator)\s+('[^']*'|\"[^\"]*\")", rule, re.I)
+        if ms:
+            sep = ms.group(1)[1:-1]
+            known.add(ms.group(1).lower())
         expr = f"CONCAT_WS('{sep}', {', '.join(source_cols)})" if sep else f"CONCAT({', '.join(source_cols)})"
-        known |= {x.lower() for x in source_cols}
+        # the column names written as words ("first name and last name") are part of the rule, not unknown words
+        known |= {x.lower() for x in source_cols} | {w for x in source_cols for w in re.split(r"[_\W]+", x.lower()) if w}
+        known |= {
+            "concatenate",
+            "concatenated",
+            "concat",
+            "combine",
+            "combined",
+            "join",
+            "joined",
+            "merge",
+            "merged",
+            "append",
+            "appended",
+            "separated",
+            "separator",
+            "comma",
+            "using",
+            "together",
+            "both",
+        }
     elif len(source_cols) > 1:
         return None
     if re.search(r"\btrim", t):
@@ -546,6 +692,18 @@ def overview(db, run) -> list[dict]:
         for sh in (p or {}).get("sheets") or []:
             ch = mapping_choice(a, sh, overrides, ticket)
             hr = ch.get("header_row")
+            # what each sheet row gave: a rule, or a question (sheet row numbers start at 1)
+            single = fn.lower().endswith((".csv", ".tsv"))
+            tag = f"{pre}row" if single else f"{pre}{sh['name']}!row"
+            row_status: dict[int, str] = {}
+            for r_ in reqs:
+                ref = r_.source_ref or ""
+                if ref.startswith(tag) and ref[len(tag) :].isdigit():
+                    row_status[int(ref[len(tag) :])] = "RULE"
+            for g in gaps:
+                ev = g.evidence or ""
+                if ev.startswith(tag) and ev[len(tag) :].isdigit() and g.status == "OPEN":
+                    row_status.setdefault(int(ev[len(tag) :]), "QUESTION")
             item["sheets"].append(
                 {
                     "name": sh["name"],
@@ -557,7 +715,8 @@ def overview(db, run) -> list[dict]:
                     "target_table": None if ch.get("target_table") == "__ASK__" else ch.get("target_table"),
                     "needs_table": ch.get("target_table") == "__ASK__",
                     "target_tables": ch.get("target_tables") or [],
-                    "grid": sh["rows"][:40],
+                    "grid": sh["rows"][:GRID_ROWS],
+                    "row_status": row_status,
                 }
             )
         out.append(item)
