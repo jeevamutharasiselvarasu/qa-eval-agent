@@ -55,8 +55,28 @@ export const CATEGORIES = [
 /** A category for people: 'EDGE_CASE' -> 'Edge case' (standalone categories are already words). */
 export const catLabel = (c) => !c ? '' : c === c.toUpperCase() ? (c.charAt(0) + c.slice(1).toLowerCase()).replaceAll('_', ' ') : c
 
-/** Every field of a test case: scenario, steps, expected result and its measurable acceptance criterion. */
-export function TestDetail({ t, onClose }) {
+/** What the last run found for a test case, in words: the measured value, or why nothing was measured. */
+export function actualText(t, r) {
+  if (t.state === 'BLOCKED') return { text: 'Not run: blocked', muted: true }
+  if (!r) return { text: 'Not run yet', muted: true }
+  if (r.status === 'SKIPPED') return { text: r.message || 'Not applicable: nothing to check in the uploaded data', muted: true }
+  if (r.status === 'ERROR' || r.status === 'NOT_EXECUTED' || r.status === 'BLOCKED') return { text: r.message || r.status.toLowerCase(), muted: true }
+  return { text: r.actual || r.message || '—', detail: r.actual && r.message && r.message !== r.actual ? r.message : '', fail: r.status === 'FAIL' }
+}
+
+function ActualResult({ t, r }) {
+  const a = actualText(t, r)
+  return (
+    <span title={a.detail || a.text}>
+      <span className={a.muted ? 'muted' : ''} style={a.fail ? { color: 'var(--fail)', fontWeight: 600 } : undefined}>{a.text}</span>
+      {a.detail && <div className="tiny muted" style={{ overflowWrap: 'anywhere' }}>{a.detail.length > 140 ? a.detail.slice(0, 140) + '…' : a.detail}</div>}
+    </span>
+  )
+}
+
+/** Every field of a test case: scenario, steps, expected result and its measurable acceptance criterion, and the actual
+ *  result of the last run. */
+export function TestDetail({ t, r, onClose }) {
   return (
     <Modal title={`${t.id} · ${t.title}`} onClose={onClose} footer={<button className="btn" onClick={onClose}>Close</button>}>
       <dl className="kv">
@@ -68,6 +88,7 @@ export function TestDetail({ t, onClose }) {
         <dt>Steps</dt><dd><ol style={{ margin: 0, paddingLeft: 18 }}>{(t.steps || []).map((x, i) => <li key={i}>{x}</li>)}</ol></dd>
         <dt>Expected result</dt><dd>{t.expected_result || '—'}</dd>
         <dt>Acceptance criteria</dt><dd><b>{t.acceptance || '—'}</b></dd>
+        <dt>Actual result</dt><dd>{(() => { const a = actualText(t, r); return <>{r && t.state !== 'BLOCKED' && <><Badge s={r.status} />{' '}</>}<span style={a.fail ? { color: 'var(--fail)', fontWeight: 600 } : undefined}>{a.text}</span>{a.detail && <div className="small muted">{a.detail}</div>}</> })()}</dd>
         {t.validation?.scope && <><dt>Records checked</dt><dd>Only records with {t.validation.scope.desc} (not evaluable if there are none)</dd></>}
         {t.blocked_reason && <><dt>Blocked</dt><dd style={{ color: 'var(--blocked)' }}>{t.blocked_reason}</dd></>}
         {t.ac_ids?.length > 0 && <><dt>Jira criteria</dt><dd className="mono">{t.ac_ids.join(', ')}</dd></>}
@@ -225,7 +246,7 @@ export default function TestCases() {
             {g.vv ? <VVBadge v={g.vv} /> : <span className="badge outline">{g.title}</span>}<span className="small" style={{ fontWeight: 500 }}>{g.text}</span>
             <span className="tiny muted nowrap">{g.tests.length} test case{g.tests.length === 1 ? '' : 's'}</span></div>} flush>
             <div className="tw"><table className="t">
-              <thead><tr><th style={{ width: 28 }} /><th>ID</th><th>Type</th>{groupBy !== 'VV' && <th>V&amp;V</th>}<th>Test case</th><th>Records checked</th><th>Acceptance criteria</th><th>Last result</th><th /></tr></thead>
+              <thead><tr><th style={{ width: 28 }} /><th>ID</th><th>Type</th>{groupBy !== 'VV' && <th>V&amp;V</th>}<th>Test case</th><th>Records checked</th><th>Expected result</th><th>Actual result</th><th>Status</th><th /></tr></thead>
               <tbody>{g.tests.map(t => {
                 const r = results[t.id]
                 const on = sel?.has(t.id)
@@ -240,7 +261,8 @@ export default function TestCases() {
                     <td className="small" style={{ maxWidth: 220 }}>{t.validation?.scope
                       ? <span title={t.validation.scope.sql}><Filter size={12} /> Only records with {t.validation.scope.desc}</span>
                       : <span className="muted">{t.category === 'File validation' || t.category === 'Schema validation' ? 'File / columns' : 'Whole uploaded target'}</span>}</td>
-                    <td className="small" style={{ maxWidth: 280 }}>{t.acceptance || t.expected_result}</td>
+                    <td className="small" style={{ maxWidth: 260 }}>{t.acceptance || t.expected_result}</td>
+                    <td className="small" style={{ maxWidth: 260 }}><ActualResult t={t} r={r} /></td>
                     <td className="nowrap">
                       {t.state === 'BLOCKED' ? <span title={t.blocked_reason}><Badge s="BLOCKED" /></span>
                         : r ? <button className="btn sm ghost" style={{ padding: 0 }} onClick={() => setOpenRes({ r, ex: execIds[t.id] })}><Badge s={r.status} /></button>
@@ -253,7 +275,7 @@ export default function TestCases() {
             </table></div>
           </Card>
         ))}
-      {detail && <TestDetail t={detail} onClose={() => setDetail(null)} />}
+      {detail && <TestDetail t={detail} r={results[detail.id]} onClose={() => setDetail(null)} />}
       {openRes && <ResultModal r={openRes.r} exId={openRes.ex} onClose={() => setOpenRes(null)} />}
       {tune && <TuneModal t={tune} onClose={() => setTune(null)} onSave={(b) => { patch(tune, b, 'Test updated: the test pack must be approved again'); setTune(null) }} />}
     </div>

@@ -130,7 +130,7 @@ export default function Results() {
 
       <details className="card card-b"><summary className="small"><b>Execution details</b> (executions, logs, retry and cancel)</summary>
         <div className="mt"><ExecutionMonitor compact onFinished={() => setTick(t => t + 1)} /></div></details>
-      {detail && <TestDetail t={detail} onClose={() => setDetail(null)} />}
+      {detail && <TestDetail t={detail} r={results[detail.id]} onClose={() => setDetail(null)} />}
       {open && <ResultModal r={open.r} exId={open.ex} onClose={() => setOpen(null)} />}
     </div>
   )

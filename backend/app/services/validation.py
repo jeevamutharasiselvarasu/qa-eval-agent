@@ -222,7 +222,7 @@ def check_key_unique(ctx: ValidationContext, spec: dict) -> CheckOutcome:
     return CheckOutcome(
         "PASS" if n == 0 else "FAIL",
         "0 duplicate keys",
-        f"{n} duplicate keys",
+        f"{n} duplicate key{'' if n == 1 else 's'}",
         "Key is unique" if n == 0 else f"{n} key value(s) occur more than once in the {_where(t)}",
         {"duplicate_keys": n},
         names,
@@ -267,7 +267,7 @@ def _recon(ctx: ValidationContext, spec: dict, direction: str) -> CheckOutcome:
     return CheckOutcome(
         "PASS" if n == 0 else "FAIL",
         "0 records",
-        f"{n} records",
+        f"{n} record{'' if n == 1 else 's'}",
         f"No records {label}" if n == 0 else f"{n} record(s) {label}",
         {"count": n, "keys": sk},
         names,
@@ -520,7 +520,7 @@ def check_duplicate_rows(ctx: ValidationContext, spec: dict) -> CheckOutcome:
     return CheckOutcome(
         "PASS" if n == 0 else "FAIL",
         "0 duplicate rows",
-        f"{n} duplicate rows",
+        f"{n} duplicate row{'' if n == 1 else 's'}",
         "No fully duplicated rows" if n == 0 else f"{n} fully duplicated row(s)",
         {"duplicate_rows": int(n)},
     )
@@ -778,7 +778,7 @@ def check_file(ctx: ValidationContext, spec: dict) -> CheckOutcome:
         return CheckOutcome(
             "PASS" if n > 0 else "FAIL",
             "at least 1 record",
-            f"{n} records",
+            f"{n} record{'' if n == 1 else 's'}",
             f"The {label} has {n} record(s)" if n else f"The {label} has a header but no records",
             {"rows": n},
         )

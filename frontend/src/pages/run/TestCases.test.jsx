@@ -180,6 +180,31 @@ describe('Test cases', () => {
     expect(screen.queryByText('Edge-case coverage')).toBeNull()
     expect(screen.getByText(/2 of 3 have a pass\/fail result/)).toBeInTheDocument()
   })
+
+  it('shows the actual result of the last run next to the expected result', async () => {
+    const RES = [
+      { test_case_id: 'TC-AC1-01', status: 'FAIL', expected: '0 duplicate keys', actual: '1 duplicate keys', message: '1 key value(s) occur more than once in the target' },
+      { test_case_id: 'TC-AC1-02', status: 'SKIPPED', expected: '', actual: '', message: 'Not applicable: no record in the uploaded data has no matching transactions row' },
+      { test_case_id: 'TC-TL-01', status: 'PASS', expected: '0 values not upper-case', actual: '0 values not upper-case', message: '0 values not upper-case' },
+    ]
+    api.get.mockImplementation(async (path) => {
+      if (path.endsWith('/test-cases')) return { test_cases: TESTS, coverage: { acceptance_criteria: [] } }
+      if (path.endsWith('/test-pack')) return pack()
+      if (path.endsWith('/executions')) return [{ id: 'EXE-1', track: 'ACTUAL', status: 'COMPLETED' }]
+      if (path.endsWith('/executions/EXE-1')) return { results: RES }
+      return null
+    })
+    renderRunPage(<TestCases />, { meta: { role: 'admin' }, run: baseRun() })
+    expect((await screen.findAllByText('Actual result')).length).toBeGreaterThan(0)
+    expect(await screen.findByText('1 duplicate keys')).toBeInTheDocument()
+    expect(screen.getByText('1 key value(s) occur more than once in the target')).toBeInTheDocument()
+    expect(screen.getAllByText('Not run: blocked').length).toBeGreaterThan(0)
+    expect(screen.getByText('Not run yet')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Test TC-AC1-01' }))
+    const dlg = screen.getByRole('dialog')
+    expect(within(dlg).getByText('Actual result')).toBeInTheDocument()
+    expect(within(dlg).getByText('1 duplicate keys')).toBeInTheDocument()
+  })
 })
 
 const COVERAGE = {
