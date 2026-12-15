@@ -218,6 +218,46 @@ class JiraCloudConnector:
             raise JiraError("UPSTREAM", f"Jira returned HTTP {r.status_code}")
         return r
 
+    # hosts Jira Cloud sends attachment downloads to (a signed link on Atlassian's media service)
+    MEDIA_HOSTS = (".atlassian.com", ".atlassian.net", ".atl-paas.net")
+
+    def attachment_bytes(self, att_id: str) -> bytes:
+        """The content of one attachment.
+
+        Jira Cloud answers /attachment/content/{id} with a redirect to a signed link on its media service, so the
+        download is asked for without the redirect (redirect=false) and, if Jira still redirects, the link is followed
+        here: only to Atlassian hosts and only over https, and without our credentials when it leaves the Jira site."""
+        url, params, keep_auth = f"{self.base}/rest/api/3/attachment/content/{att_id}", {"redirect": "false"}, True
+        for _ in range(4):
+            try:
+                req = self.client.build_request("GET", url, params=params, headers={"Accept": "*/*"})
+                if not keep_auth:
+                    req.headers.pop("Authorization", None)
+                r = self.client.send(req)
+            except httpx.TimeoutException as e:
+                raise JiraError("TIMEOUT", f"the download timed out: {e}") from e
+            except httpx.HTTPError as e:
+                raise JiraError("UPSTREAM", f"the download failed: {e}") from e
+            if r.status_code in (301, 302, 303, 307, 308):
+                loc = r.headers.get("location", "")
+                nxt = httpx.URL(url).join(loc)
+                host, site = nxt.host or "", httpx.URL(self.base).host
+                if nxt.scheme != "https" or not (host == site or host.endswith(self.MEDIA_HOSTS)):
+                    raise JiraError("UPSTREAM", f"Jira redirected the download to an unexpected address ({host or loc[:60]})")
+                url, params = str(nxt), None
+                keep_auth = host == site  # a signed link on another host: our Jira credentials are not sent there
+                continue
+            if r.status_code == 401:
+                raise JiraError("UNAUTHORIZED", "Jira rejected the credentials for the download")
+            if r.status_code in (403, 404):
+                raise JiraError("FORBIDDEN", f"Jira returned HTTP {r.status_code} for the download")
+            if r.status_code >= 400:
+                raise JiraError("UPSTREAM", f"Jira returned HTTP {r.status_code} for the download")
+            if len(r.content) > self.max_att:
+                raise JiraError("TOO_LARGE", "the file is larger than the attachment limit")
+            return r.content
+        raise JiraError("UPSTREAM", "Jira redirected the download too many times")
+
     def create_issue(self, project: str, summary: str, description: str, issue_type: str = "Bug", relates_to: str | None = None) -> dict:
         """Create an issue (a defect) and, when given, link it to the ticket it was found on. Returns {key, url}."""
         body = {
@@ -310,8 +350,10 @@ class JiraCloudConnector:
                     f"Larger than the attachment limit ({self.max_att // 1_000_000} MB, setting JIRA_MAX_ATTACHMENT_BYTES)"
                 )
             else:
-                r = self._get(f"/rest/api/3/attachment/content/{a['id']}")
-                att_svc.enrich(item, r.content)
+                try:
+                    att_svc.enrich(item, self.attachment_bytes(a["id"]))
+                except JiraError as e:  # one attachment that cannot be downloaded does not stop the ticket from being read
+                    item["skipped_reason"] = f"Could not be downloaded from Jira: {e}"
             atts.append(item)
         links = []
         for link in f.get("issuelinks", []) or []:

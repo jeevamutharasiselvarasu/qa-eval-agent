@@ -351,7 +351,9 @@ saved token can't be decrypted and must be re-entered. Only `https` site URLs ar
 ## 4a. Rules in Jira attachments
 
 The agent reads the ticket's attachments (up to `JIRA_MAX_ATTACHMENT_BYTES`, 5 MB by default) and lists them on the
-Requirements step under **Attachments**, with what each one gave:
+Requirements step under **Attachments**, with what each one gave. With Jira Cloud, each file is downloaded from
+Atlassian's media service (Jira redirects the download there); the Jira credentials are only sent to your Jira site.
+A file that cannot be downloaded is listed with the reason, and the rest of the ticket is still read.
 
 | Attachment | What is read |
 |---|---|
@@ -562,7 +564,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 497 passed (499 with a PostgreSQL test server)
+.\.venv\Scripts\python -m pytest -q                      :: everything: 499 passed (501 with a PostgreSQL test server)
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
