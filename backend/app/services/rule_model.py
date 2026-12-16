@@ -57,7 +57,8 @@ def build_model(db: Session, run_id: str) -> Model:
                 "type": mm.group(1),
                 "left": left,
                 "right": mm.group(2),
-                "keys": [p[0].split(".")[1] for p in pairs],
+                "keys": [p[0].split(".")[1] for p in pairs],  # the columns of the left (base) table
+                "right_keys": [p[1].split(".")[1] for p in pairs],  # the matching columns of the right table
                 "req": j.requirement_ids,
             }
             m.base = left
@@ -91,7 +92,9 @@ def build_model(db: Session, run_id: str) -> Model:
         if p:
             m.precision = int(p.group(1))
     if m.join and m.join["right"] in srcs:
-        rk = [c["name"] for c in cols[m.join["right"]] if c["name"].upper() in {k.upper() for k in m.join["keys"]}]
+        rk = [
+            c["name"] for c in cols[m.join["right"]] if c["name"].upper() in {k.upper() for k in m.join.get("right_keys") or m.join["keys"]}
+        ]
         if rk:
             with duckdb.connect(":memory:") as c:
                 kl = ", ".join('"' + k + '"' for k in rk)
@@ -114,5 +117,5 @@ def base_key(m: Model) -> str | None:
 def right_key(m: Model) -> str | None:
     if not m.join:
         return None
-    k = m.join["keys"][0]
+    k = (m.join.get("right_keys") or m.join["keys"])[0]
     return next((c["name"] for c in m.columns[m.join["right"]] if c["name"].upper() == k.upper()), None)

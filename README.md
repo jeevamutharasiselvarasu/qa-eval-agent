@@ -370,6 +370,8 @@ and a PDF document, a SQL file and a screenshot.
 
 ---
 
+**Constant values and the load date.** A column with a fixed value or the load date can be written in the ticket ("COUNTRY is always 'IN'", "Set SOURCE_SYS to 'CRM'", "Hardcode BATCH_ID to 0", "LOAD_DT is the current date"), in a mapping sheet ("Hardcode 'IN'", "Current date") or as the column's rule on the Requirements step (`'IN'`, `CURRENT_DATE`). A constant is compared record by record like any column. A load date or time (`CURRENT_DATE`, `CURRENT_TIMESTAMP`, `NOW()`) depends on when the load ran, so it is not compared with today: every value must be a valid date, never empty, not in the future, and one date for the whole load.
+
 ## 4b. Read data from Azure Blob Storage / ADLS Gen2
 
 Sources and the target can also come straight from Azure storage instead of an upload. On **New QA run**, switch a
@@ -564,7 +566,7 @@ security helpers); integration tests drive the API end to end. Jira and the AI a
 internet access are needed.
 ```bat
 cd backend
-.\.venv\Scripts\python -m pytest -q                      :: everything: 525 passed (527 with a PostgreSQL test server)
+.\.venv\Scripts\python -m pytest -q                      :: everything: 530 passed (532 with a PostgreSQL test server)
 .\.venv\Scripts\python -m pytest tests\unit -q           :: unit tests only (about 20 s)
 .\.venv\Scripts\python -m pytest tests\integration -q    :: API end-to-end tests
 .\.venv\Scripts\python -m pytest --cov=app --cov-report=html   :: coverage (about 87%), opens in htmlcov\index.html
@@ -576,7 +578,7 @@ icon) or **Run Task… → Run tests**.
 **Frontend (Vitest + Testing Library).** Component tests for the step bar, Requirements, Test cases and shared UI.
 ```bat
 cd frontend
-npm test              :: 112 passed
+npm test              :: 113 passed
 npm run coverage      :: coverage report in coverage\index.html
 npm run lint          :: ESLint
 ```

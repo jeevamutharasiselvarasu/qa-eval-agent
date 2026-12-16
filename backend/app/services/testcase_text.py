@@ -72,6 +72,11 @@ def _acceptance(v: dict) -> str:
             how.append(f"compared as {c.lower()}")
         extra = f" ({', '.join(how)})" if how else ""
         return f"0 records matched on {_keys(v)}{where} have a different {v.get('column')} value in the target{extra}."
+    if t == "RUNTIME_VALUE":
+        return (
+            f"Every {v.get('column')} value is a valid {v.get('kind', 'date')}, never empty, not in the future, "
+            f"and {'the same date' if v.get('kind') == 'date' else 'within one day'} for the whole load."
+        )
     if t == "RECON_MISSING":
         return f"0 expected records (matched on {_keys(v)}) are absent from the target file."
     if t == "RECON_EXTRA":
@@ -177,6 +182,7 @@ def steps(v: dict, mode: str) -> list[str]:
         out.append(f"Find the records in the uploaded data with {v['scope']['desc']} (the test is not run when there are none)")
     label = {
         "COLUMN_MATCH": f"Match target and expected records on {_keys(v)} and compare {v.get('column')}",
+        "RUNTIME_VALUE": f"Check every {v.get('column')} value of the target file as the load date (it is not compared with today)",
         "RECON_MISSING": f"Look up every expected record in the target file by {_keys(v)}",
         "RECON_EXTRA": f"Look up every target record in the expected data by {_keys(v)}",
         "ROW_COUNT": "Count the records of the expected data and of the target file",
@@ -296,6 +302,7 @@ def scenario(validation: dict | None, category: str = "") -> str:
         "COLUMN_TYPE": f"Data type of {col}",
         "DUPLICATE_ROWS": f"Duplicate records in {table}",
         "COLUMN_MATCH": f"{col} for every matched record",
+        "RUNTIME_VALUE": f"{col} holds the load date",
         "RECON_MISSING": "Expected records missing from the target",
         "RECON_EXTRA": "Target records that are not expected",
         "KEY_COVERAGE": f"Every {v.get('base')} record in the target",

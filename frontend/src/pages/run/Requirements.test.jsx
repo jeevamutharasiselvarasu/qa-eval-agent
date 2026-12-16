@@ -77,4 +77,28 @@ describe('Requirements', () => {
     expect(await screen.findByText('All requirements are clear.')).toBeInTheDocument()
     expect(screen.getByText(/SQL v2 was generated from them/)).toBeInTheDocument()
   })
+
+  it('joins two sources on columns with different names, picked from each table', async () => {
+    const s0 = spec({
+      table: { ...spec().table, joins: [{ id: 'M1', expression: 'LEFT JOIN transactions ON customers.CUSTOMER_ID = transactions.CUSTOMER_ID', status: 'PROPOSED' }],
+        join_specs: [{ type: 'LEFT', left: 'customers', right: 'transactions', keys: ['CUSTOMER_ID'], pairs: [{ left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }] }] },
+      sources: [{ alias: 'customers', columns: ['CUSTOMER_ID', 'CUSTOMER_NAME'] }, { alias: 'transactions', columns: ['TXN_ID', 'CUSTOMER_REF', 'AMOUNT'] }],
+    })
+    setup(s0)
+    api.put.mockResolvedValue({ spec: s0 })
+    const card = (await screen.findByText('Table rules')).closest('.card')
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }))
+    const dlg = screen.getByRole('dialog')
+    const left = within(dlg).getByLabelText('Join 1 customers column 1')
+    const right = within(dlg).getByLabelText('Join 1 transactions column 1')
+    expect(left).toHaveValue('CUSTOMER_ID')
+    expect([...right.options].map(o => o.value)).toEqual(['', 'TXN_ID', 'CUSTOMER_REF', 'AMOUNT'])  // the right table's own columns
+    expect(within(dlg).getByText('transactions has no column CUSTOMER_ID: pick the column of transactions that holds the same value')).toBeInTheDocument()
+    fireEvent.change(right, { target: { value: 'CUSTOMER_REF' } })
+    expect(within(dlg).queryByText(/transactions has no column/)).not.toBeInTheDocument()
+    await act(async () => fireEvent.click(within(dlg).getByRole('button', { name: 'Save rules' })))
+    expect(api.put).toHaveBeenCalledWith('/runs/RUN-1/target-spec/table-rules', {
+      joins: [{ type: 'LEFT', left: 'customers', right: 'transactions', pairs: [{ left: 'CUSTOMER_ID', right: 'CUSTOMER_REF' }] }],
+    })
+  })
 })

@@ -6,6 +6,7 @@ CheckOutcome. Technical problems raise and are recorded by the caller as ERROR (
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -481,7 +482,11 @@ def check_unmatched_defaults(ctx: ValidationContext, spec: dict) -> CheckOutcome
         c = ctx.col(right, rf["column"])
         where = f"WHERE {q(c)} {rf['op']} {lit(rf['value'])}"
     jk = spec["join_keys"]
-    cond = " AND ".join(f"r.{q(ctx.col(right, k))} = b.{q(ctx.col(base, k))}" for k in jk)
+    rk = spec.get("right_join_keys") or jk  # the matching columns of the right table (the names may differ)
+    for k, r_ in zip(jk, rk, strict=False):
+        if not ctx.col(base, k) or not ctx.col(right, r_):
+            raise CheckError(f"Join column {spec['base']}.{k} or {spec['right']}.{r_} not found")
+    cond = " AND ".join(f"r.{q(ctx.col(right, r_))} = b.{q(ctx.col(base, k))}" for k, r_ in zip(jk, rk, strict=False))
     tk = ctx.col(t, spec["key"])
     bk = ctx.col(base, spec["key"])
     unmatched = (
@@ -668,10 +673,69 @@ def check_key_subset(ctx: ValidationContext, spec: dict) -> CheckOutcome:
     )
 
 
+RUNTIME = re.compile(
+    r"^\s*(?:CAST\s*\(\s*)?(CURRENT_DATE|CURRENT_TIMESTAMP|NOW|GETDATE|SYSDATE|TODAY|LOCALTIMESTAMP)\s*(?:\(\s*\))?"
+    r"(?:\s+AS\s+\w+\s*\))?\s*$",
+    re.I,
+)
+
+
+def runtime_kind(expression: str) -> str | None:
+    """'date' / 'timestamp' when a column's rule is the moment the load ran (CURRENT_DATE, NOW() ...), else None."""
+    m = RUNTIME.match(expression or "")
+    if not m:
+        return None
+    return "date" if m.group(1).upper() in ("CURRENT_DATE", "TODAY") and "TIMESTAMP" not in (expression or "").upper() else "timestamp"
+
+
+def check_runtime_value(ctx: ValidationContext, spec: dict) -> CheckOutcome:
+    """A column filled with the load date or time. Its value depends on when the load ran, so it is not compared with
+    the reference (built now): every value must be a valid date / time, never empty, not in the future, and one load
+    has one date (a timestamp may spread over at most one day)."""
+    t = spec.get("table", "actual")
+    c = ctx.col(t, spec["column"])
+    if not c:
+        raise CheckError(f"Column {spec['column']} not found in the {_where(t)}")
+    v = f"TRY_CAST({q(c)} AS TIMESTAMP)"
+    total, nulls, bad, future, days, lo, hi = ctx.one(
+        f"SELECT COUNT(*), COUNT(*) - COUNT({q(c)}), SUM(CASE WHEN {q(c)} IS NOT NULL AND {v} IS NULL THEN 1 ELSE 0 END), "
+        f"SUM(CASE WHEN {v} > CURRENT_TIMESTAMP + INTERVAL 1 DAY THEN 1 ELSE 0 END), COUNT(DISTINCT CAST({v} AS DATE)), "
+        f"CAST(MIN({v}) AS VARCHAR), CAST(MAX({v}) AS VARCHAR) FROM {q(t)}"
+    )
+    bad, future = int(bad or 0), int(future or 0)
+    spread = ctx.one(f"SELECT DATE_DIFF('hour', MIN({v}), MAX({v})) FROM {q(t)}")[0] or 0
+    problems = []
+    if nulls:
+        problems.append(f"{nulls} empty")
+    if bad:
+        problems.append(f"{bad} not a valid date / time")
+    if future:
+        problems.append(f"{future} in the future")
+    if spec.get("kind") == "date" and (days or 0) > 1:
+        problems.append(f"{days} different dates in one load ({lo[:10]} to {hi[:10]})")
+    if spec.get("kind") != "date" and spread > 24:
+        problems.append(f"values spread over {spread} hours ({lo} to {hi})")
+    pred = f"{q(c)} IS NULL OR {v} IS NULL OR {v} > CURRENT_TIMESTAMP + INTERVAL 1 DAY"
+    names, rows = ctx.rows(f"SELECT * FROM {q(t)} WHERE {pred} LIMIT {ctx.max_rows}") if (nulls or bad or future) else ([], [])
+    when = lo[:10] if lo and lo[:10] == (hi or "")[:10] else f"{(lo or '')[:19]} to {(hi or '')[:19]}"
+    name = spec["column"]
+    return CheckOutcome(
+        "FAIL" if problems else "PASS",
+        "the load date: never empty, not in the future, one per load",
+        "; ".join(problems) if problems else f"{total} values, all {when}",
+        (f"{name} holds the load date/time ({when}) on every record" if not problems else f"{name}: " + "; ".join(problems))
+        + " (checked as the load date, not compared with today)",
+        {"empty": nulls, "invalid": bad, "future": future, "dates": days or 0, "min": lo, "max": hi},
+        names,
+        rows,
+    )
+
+
 CHECKS = {
     "SCHEMA_MATCH": check_schema,
     "ROW_COUNT": check_row_count,
     "KEY_UNIQUE": check_key_unique,
+    "RUNTIME_VALUE": check_runtime_value,
     "NOT_NULL": check_not_null,
     "RECON_MISSING": lambda c, s: _recon(c, s, "missing"),
     "RECON_EXTRA": lambda c, s: _recon(c, s, "extra"),

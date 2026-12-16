@@ -25,7 +25,7 @@ from . import testcase_text
 from .contract import blank_is_null, semantics, test_specs
 from .keys import table_name
 from .rule_model import base_key, build_model, right_key
-from .validation import key_expr
+from .validation import key_expr, runtime_kind
 
 OPEN = ("OPEN", "BLOCKED", "ACCEPTED_LIMITATION")  # a limitation keeps dependent tests BLOCKED
 
@@ -503,6 +503,9 @@ def _colspec(ctx: _Ctx, target: str) -> tuple[dict | None, ColumnMapping | None,
     if not ctx.keys:
         blocked = "No approved business key; record-level comparison cannot be performed"
     sc = (ctx.run.settings or {}).get("string_compare", {})
+    rk = runtime_kind(m.expression)
+    if rk:  # the load date / time: checked as such, never compared with the date the reference is built
+        return {"type": "RUNTIME_VALUE", "column": target, "kind": rk, "guards": guards}, m, blocked
     return (
         {
             "type": "COLUMN_MATCH",
@@ -534,12 +537,16 @@ def _column_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement, title: str) ->
         spec or {"type": "COLUMN_MATCH", "column": t},
         req_ids=rid,
         map_ids=mids,
-        expected=f"Every uploaded {t} equals the value the rule produces" + (f" (±{tol:g})" if tol else ""),
+        expected=(
+            f"{t} holds the load date on every record: never empty, not in the future, one date per load"
+            if spec and spec.get("type") == "RUNTIME_VALUE"
+            else f"Every uploaded {t} equals the value the rule produces" + (f" (±{tol:g})" if tol else "")
+        ),
         blocked=blocked,
         priority="P1",
     )
     S = _Scopes(ctx)
-    if not spec or not S.ok_rows:
+    if not spec or not S.ok_rows or spec.get("type") == "RUNTIME_VALUE":  # the load date has no edge cases of its source
         return
     restrict = S.restrict()
 
@@ -937,6 +944,7 @@ def _rule_cases(b: _Builder, ctx: _Ctx, g: str, r: Requirement) -> None:
             "base": m.base,
             "right": right,
             "join_keys": jl["keys"],
+            "right_join_keys": jl.get("right_keys") or jl["keys"],
             "right_filter": rf,
             "key": ctx.keys[0],
             "defaults": r.spec["defaults"],

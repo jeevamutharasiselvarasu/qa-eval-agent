@@ -23,6 +23,8 @@ import re
 import sqlglot
 from sqlglot import exp
 
+from .validation import runtime_kind
+
 PY_NOTE = "Transformation-logic tests are derived from SQL; this transformation is written in Python."
 
 
@@ -282,7 +284,7 @@ def generate(b, ctx, version) -> None:
     covered = {
         (t.validation.get("column") or "").upper()
         for t in b.out
-        if t.track == "ACTUAL" and t.validation.get("type") == "COLUMN_MATCH" and t.state == "READY"
+        if t.track == "ACTUAL" and t.validation.get("type") in ("COLUMN_MATCH", "RUNTIME_VALUE") and t.state == "READY"
     }
     have = {
         (t.validation.get("type"), str(t.validation.get("columns") or t.validation.get("column") or t.validation.get("base")))
@@ -298,6 +300,20 @@ def generate(b, ctx, version) -> None:
         short = frag if len(frag) <= 140 else frag[:137] + "…"
         if not C:
             continue  # the schema test reports columns the target lacks
+        rk = runtime_kind(frag)
+        if rk and C.upper() not in covered:  # the load date / time: checked as such, never compared with today
+            b.add(
+                G,
+                "POSITIVE",
+                "ACTUAL",
+                "TRANSFORMATION_LOGIC",
+                f"{C} in the uploaded target holds the load {'date' if rk == 'date' else 'date and time'}",
+                {"type": "RUNTIME_VALUE", "column": C, "kind": rk},
+                expected=f"{C} holds the load date on every record: never empty, not in the future, one date per load",
+                rationale=f"Derived from the SQL ({tag}): {short}. It depends on when the load ran, so it is not compared with today.",
+                basis="TRANSFORMATION_LOGIC",
+            )
+            continue
         if C.upper() not in covered and C.upper() not in {k.upper() for k in ctx.keys}:
             pm = re.search(r"ROUND\(.*,\s*(\d+)\)", frag, re.I)
             tol = 0.5 / (10 ** int(pm.group(1))) if pm else float((ctx.run.settings or {}).get("default_numeric_tolerance", 0.0))

@@ -23,7 +23,7 @@ from ..models import ColumnMapping, Dataset, QARun, Requirement, RequirementGap
 from . import approvals as approval_svc
 from . import mapping as mapping_svc
 from .keys import key_pairs, table_name
-from .requirements import columns_in
+from .requirements import columns_in, join_pairs, join_text
 
 OPEN = ("OPEN", "BLOCKED")
 COLUMN_KINDS = ("DERIVED_COLUMN", "DIRECT_MAPPING", "MAPPING_SPEC")
@@ -268,7 +268,7 @@ def build_spec(db: Session, run: QARun) -> dict:
         "filters": filters,
         "defaults": {k: v for r in accepted if r.kind == "DEFAULT_WHEN_UNMATCHED" for k, v in r.spec.get("defaults", {}).items()},
         "rounding": next((r.spec.get("mode") for r in accepted if r.kind == "ROUNDING_MODE"), None),
-        "join_specs": [r["spec"] for r in raw("JOIN")],
+        "join_specs": [{**r["spec"], "pairs": [{"left": a, "right": b} for a, b in join_pairs(r["spec"])]} for r in raw("JOIN")],
         "filter_specs": [r["spec"] for r in raw("FILTER")],
     }
     if not key_cols:
@@ -567,22 +567,31 @@ def edit_table(db: Session, run: QARun, body: dict, actor: str) -> dict:
         replace.add("JOIN")
         for j in body["joins"]:
             jt = (j.get("type") or "").upper()
-            left, r_, keys = j.get("left"), j.get("right"), [k.strip() for k in j.get("keys", []) if k.strip()]
+            left, r_ = j.get("left"), j.get("right")
             if jt not in JOIN_TYPES:
                 raise SpecError(f"Join type must be one of {', '.join(JOIN_TYPES)}")
             if left not in ctx.cols or r_ not in ctx.cols or left == r_:
                 raise SpecError("Choose two different source files for the join")
-            if not keys:
-                raise SpecError("Choose the join key column(s)")
-            for k in keys:
-                for a in (left, r_):
-                    if k.upper() not in {c.upper() for c in ctx.cols[a]}:
-                        raise SpecError(f"Join key {k} is not a column of {a}")
+            pairs = join_pairs({"pairs": j.get("pairs") or [], "keys": [k.strip() for k in j.get("keys") or [] if k.strip()]})
+            if not pairs:
+                raise SpecError("Choose the join column of each table")
+            for a, b in pairs:
+                if a.upper() not in {c.upper() for c in ctx.cols[left]}:
+                    raise SpecError(f"Join column {a} is not a column of {left}")
+                if b.upper() not in {c.upper() for c in ctx.cols[r_]}:
+                    raise SpecError(f"Join column {b} is not a column of {r_}")
+            pairs = [(ctx.real(left, a), ctx.real(r_, b)) for a, b in pairs]
             new.append(
                 (
                     "JOIN",
-                    f"{jt} JOIN {left} to {r_} on {', '.join(keys)}",
-                    {"type": jt, "left": left, "right": r_, "keys": keys},
+                    join_text(jt, left, r_, pairs),
+                    {
+                        "type": jt,
+                        "left": left,
+                        "right": r_,
+                        "keys": [a for a, _ in pairs],
+                        "pairs": [{"left": a, "right": b} for a, b in pairs],
+                    },
                     ac_of(("JOIN",)),
                 )
             )

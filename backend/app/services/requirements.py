@@ -20,6 +20,22 @@ from ..models import LLMCall, Requirement, RequirementGap
 from .llm import get_llm, timed
 
 IDENT = r"[A-Z][A-Z0-9_]+"
+JPAIR = rf"\w+\.{IDENT}\s*=\s*\w+\.{IDENT}"  # customers.CUST_ID = transactions.CUSTOMER_REF
+
+
+def join_pairs(spec: dict) -> list[tuple[str, str]]:
+    """The (left column, right column) pairs of a JOIN rule: its 'pairs' when the two tables name the key differently,
+    else its 'keys' (the same name on both sides)."""
+    pairs = [(str(p.get("left") or "").strip(), str(p.get("right") or "").strip()) for p in spec.get("pairs") or []]
+    pairs = [(a, b) for a, b in pairs if a and b]
+    return pairs or [(k, k) for k in spec.get("keys") or [] if k]
+
+
+def join_text(jt: str, left: str, right: str, pairs: list[tuple[str, str]]) -> str:
+    on = ", ".join(a if a.upper() == b.upper() else f"{left}.{a} = {right}.{b}" for a, b in pairs)
+    return f"{jt} JOIN {left} to {right} on {on}"
+
+
 INJECTION_PATTERNS = [
     r"ignore (all |any )?(previous|prior|above) instructions",
     r"^\s*(system|assistant)\s*:",
@@ -153,6 +169,48 @@ def collect_units(doc: dict) -> tuple[list[TextUnit], list[TextUnit], list[dict]
     return acs, other, doc.get("comments") or []
 
 
+_CONST_VAL = r"'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?|[A-Z][A-Z0-9_\-]*"
+_LOAD_DATE = (
+    r"(?:the\s+)?(?:current|load|run|system|today'?s|processing)\s+(?:date|timestamp|date\s*time)"
+    r"|today|sysdate|getdate\(\)|current_date|current_timestamp"
+)
+
+
+def _constant_rule(s: str) -> tuple[str, str] | None:
+    """(target column, SQL) for a sentence that gives a column one fixed value or the load date; None otherwise.
+    Only explicit wording counts ("always", "hard-coded", "set to", "populated with" ...): "STATUS = 'COMPLETED'" alone
+    is left to the filter rules."""
+    s = s.strip().rstrip(".")
+    m = (
+        re.fullmatch(
+            rf"({IDENT})\s+(?:(?:is|must be|should be|will be|shall be)\s+)?"
+            r"(?:always(?:\s+(?:be|set to|equal to|=))?|hard[- ]?coded(?:\s+(?:as|to|with))?|set\s+to|populated\s+(?:with|as)"
+            r"|loaded\s+(?:with|as)|defaulted\s+to|a\s+constant(?:\s+value)?(?:\s+of)?|constant)"
+            rf"\s*:?\s*({_CONST_VAL}|{_LOAD_DATE})",
+            s,
+            re.I,
+        )
+        or re.fullmatch(
+            rf"(?:set|hard[- ]?code|populate|load|default)\s+({IDENT})\s+(?:=|to|as|with)\s+({_CONST_VAL}|{_LOAD_DATE})"
+            r"(?:\s+for all (?:rows|records))?",
+            s,
+            re.I,
+        )
+        or re.fullmatch(rf"({IDENT})\s+(?:is|=|holds|contains|stores)\s+({_LOAD_DATE})", s, re.I)
+    )
+    if not m:
+        return None
+    target, v = m.group(1), m.group(2).strip()
+    low = v.lower()
+    if re.fullmatch(_LOAD_DATE, v, re.I):
+        return target, "CURRENT_TIMESTAMP" if re.search(r"timestamp|time", low) else "CURRENT_DATE"
+    if v[0] in "'\"":
+        return target, "'" + v[1:-1].replace("'", "''") + "'"
+    if re.fullmatch(r"-?\d+(?:\.\d+)?", v):
+        return target, v
+    return target, "'" + v + "'"
+
+
 def extract_rules(unit: TextUnit, provenance: str = "JIRA_EXPLICIT") -> list[Extracted]:
     out: list[Extracted] = []
     for sent in _sentences(unit.text):
@@ -193,7 +251,26 @@ def extract_rules(unit: TextUnit, provenance: str = "JIRA_EXPLICIT") -> list[Ext
                 {"dataset_hint": m.group(1), "column": m.group(2), "op": m.group(3), "value": val},
             )
 
-        m = re.search(rf"(LEFT|RIGHT|INNER|FULL(?: OUTER)?) JOIN (\w+) to (\w+) on ({IDENT}(?:\s*(?:,|and)\s*{IDENT})*)", s, re.I)
+        # LEFT JOIN customers to transactions on customers.CUST_ID = transactions.CUSTOMER_REF (names differ per table)
+        m = re.search(
+            rf"(LEFT|RIGHT|INNER|FULL(?: OUTER)?) JOIN (\w+) to (\w+) on ({JPAIR}(?:\s*(?:,|and|AND)\s*{JPAIR})*)",
+            s,
+            re.I,
+        )
+        if m:
+            lt, rt = m.group(2), m.group(3)
+            pairs = []
+            for a1, c1, _a2, c2 in re.findall(rf"(\w+)\.({IDENT})\s*=\s*(\w+)\.({IDENT})", m.group(4)):
+                pairs.append({"left": c1, "right": c2} if a1.lower() == lt.lower() else {"left": c2, "right": c1})
+            jt = m.group(1).upper().replace(" OUTER", "")
+            add(
+                "JOIN",
+                join_text(jt, lt, rt, [(p["left"], p["right"]) for p in pairs]),
+                {"type": jt, "left": lt, "right": rt, "keys": [p["left"] for p in pairs], "pairs": pairs},
+            )
+            m = None
+        else:
+            m = re.search(rf"(LEFT|RIGHT|INNER|FULL(?: OUTER)?) JOIN (\w+) to (\w+) on ({IDENT}(?:\s*(?:,|and)\s*{IDENT})*)", s, re.I)
         if m:
             keys = re.findall(IDENT, m.group(4))
             add(
@@ -238,6 +315,16 @@ def extract_rules(unit: TextUnit, provenance: str = "JIRA_EXPLICIT") -> list[Ext
                     + (f", rounded to {spec['precision']} decimals" if "precision" in spec else ""),
                     spec,
                 )
+
+        # a constant or the load date: "COUNTRY is always 'IN'", "Set SOURCE_SYS to 'CRM'", "LOAD_DT is the current date"
+        const = _constant_rule(s)
+        if const and not any(e.kind == "DERIVED_COLUMN" and e.spec.get("target") == const[0] for e in out):
+            target, expr = const
+            add(
+                "DERIVED_COLUMN",
+                f"{target} = {expr}",
+                {"target": target, "expression": expr, "columns": [], "aggregate": False, "parsed": True},
+            )
 
         m = re.search(r"Rounding is (half[- ]up|half[- ]even|banker'?s|truncat\w*)", s, re.I)
         if m:

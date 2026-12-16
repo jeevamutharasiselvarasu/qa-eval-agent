@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from ..core.common import audit
 from ..models import ColumnMapping, Dataset, Requirement, RequirementGap
+from .requirements import join_pairs
 from .transform.visual import sql_to_expr
 
 NUMERIC_HINT = ("int", "double", "decimal", "float")
@@ -317,15 +318,23 @@ def propose(db: Session, run_id: str, actor: str) -> list[ColumnMapping]:
     for r in ctx.reqs:
         if r.kind == "JOIN":
             left, rr = ctx.match_alias(r.spec.get("left")), ctx.match_alias(r.spec.get("right"))
-            keys = r.spec.get("keys", [])
+            pairs = join_pairs(r.spec)
             note = "" if (left and rr) else f"Could not match datasets '{r.spec.get('left')}'/'{r.spec.get('right')}' to uploaded sources"
+            if left and rr:
+                has = {al: {c.upper() for c in ctx.cols.get(al, [])} for al in (left, rr)}
+                missing = [f"{left}.{a}" for a, _ in pairs if a.upper() not in has[left]] + [
+                    f"{rr}.{b}" for _, b in pairs if b.upper() not in has[rr]
+                ]
+                pairs = [(ctx.real(left, a), ctx.real(rr, b)) for a, b in pairs]
+                if missing:
+                    note = f"Join column(s) not found: {', '.join(missing)}"
             m = ColumnMapping(
                 id=nid(),
                 run_id=run_id,
-                source_columns=[f"{left}.{k}" for k in keys] + [f"{rr}.{k}" for k in keys],
+                source_columns=[f"{left}.{a}" for a, _ in pairs] + [f"{rr}.{b}" for _, b in pairs],
                 target_column=None,
                 mapping_type="JOINED",
-                expression=f"{r.spec.get('type')} JOIN {rr} ON " + " AND ".join(f"{left}.{k} = {rr}.{k}" for k in keys),
+                expression=f"{r.spec.get('type')} JOIN {rr} ON " + " AND ".join(f"{left}.{a} = {rr}.{b}" for a, b in pairs),
                 requirement_ids=[r.id],
                 evidence=f"{r.source_ref}: {r.evidence}",
                 provenance=r.provenance,

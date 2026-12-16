@@ -132,11 +132,17 @@ def target_spec_column(run_id: str, target: str, body: ColumnRuleBody, db: DB, p
     return {"sync": sync, "spec": target_spec.build_spec(db, run)}
 
 
+class JoinPair(BaseModel):
+    left: str  # a column of the left table
+    right: str  # the matching column of the right table
+
+
 class JoinRule(BaseModel):
     type: str
     left: str
     right: str
-    keys: list[str]
+    keys: list[str] = Field(default_factory=list)  # the same column name in both tables
+    pairs: list[JoinPair] = Field(default_factory=list)  # left / right columns when the names differ
 
 
 class FilterRule(BaseModel):

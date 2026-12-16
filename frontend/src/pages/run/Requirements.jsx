@@ -77,7 +77,10 @@ function TableEditor({ spec, onClose, onSaved }) {
   const aliases = spec.sources.map(s => s.alias)
   const colsOf = (a) => spec.sources.find(s => s.alias === a)?.columns || []
   const [key, setKey] = useState(t.key)
-  const [joins, setJoins] = useState(t.join_specs.map(j => ({ ...j, keys: j.keys.join(', ') })))
+  // a join: two source tables and one or more column pairs (the names may differ: customers.CUST_ID = transactions.CUSTOMER_REF)
+  const realAlias = (a) => aliases.find(x => x.toLowerCase() === String(a || '').toLowerCase()) || a
+  const [joins, setJoins] = useState(t.join_specs.map(j => ({ type: j.type, left: realAlias(j.left), right: realAlias(j.right),
+    pairs: (j.pairs?.length ? j.pairs : (j.keys || []).map(k => ({ left: k, right: k }))).map(p => ({ ...p })) })))
   const [filters, setFilters] = useState(t.filter_specs.map(f => ({ dataset: f.dataset_hint, column: f.column, op: f.op, value: String(f.value) })))
   const [defaults, setDefaults] = useState(Object.fromEntries(Object.entries(t.defaults).map(([k, v]) => [k, String(v)])))
   const [dirty, setDirty] = useState({})
@@ -88,13 +91,38 @@ function TableEditor({ spec, onClose, onSaved }) {
     setErr(null)
     const body = {}
     if (dirty.key) body.key = key
-    if (dirty.joins) body.joins = joins.map(j => ({ ...j, keys: j.keys.split(',').map(s => s.trim()).filter(Boolean) }))
+    if (dirty.joins) body.joins = joins.map(j => ({ type: j.type, left: j.left, right: j.right, pairs: j.pairs.filter(p => p.left && p.right) }))
     if (dirty.filters) body.filters = filters
     if (dirty.defaults) body.defaults = defaults
     if (!Object.keys(body).length) { onClose(); return }
     try { onSaved(await api.put(`/runs/${runId}/target-spec/table-rules`, body)) } catch (e) { setErr(e.message); throw e }
   }, null)
   const setJ = (i, k, v) => { touch('joins'); setJoins(js => js.map((j, n) => n === i ? { ...j, [k]: v } : j)) }
+  // the column of the other table that matches: the same name, else the alike name (CUST_ID ~ CUSTOMER_ID)
+  const norm = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/CUSTOMER/g, 'CUST').replace(/NUMBER/g, 'NO')
+  const matchIn = (cols, c) => cols.find(x => x.toUpperCase() === String(c || '').toUpperCase()) || cols.find(x => norm(x) === norm(c)) || ''
+  const firstPair = (l, r) => {
+    const lc = colsOf(l), rc = colsOf(r)
+    const same = lc.find(c => rc.some(x => x.toUpperCase() === c.toUpperCase()))
+    return same ? { left: same, right: matchIn(rc, same) } : { left: lc[0] || '', right: matchIn(rc, lc[0]) }
+  }
+  const setTable = (i, side, alias) => {
+    touch('joins')
+    setJoins(js => js.map((j, n) => {
+      if (n !== i) return j
+      const next = { ...j, [side]: alias }
+      // keep the column pairs that still exist in both tables, else start from the most likely pair
+      const kept = j.pairs.filter(p => colsOf(next.left).includes(p.left) && colsOf(next.right).includes(p.right))
+      return { ...next, pairs: kept.length ? kept : [firstPair(next.left, next.right)] }
+    }))
+  }
+  const setP = (i, k, side, v) => {
+    touch('joins')
+    setJoins(js => js.map((j, n) => n !== i ? j : { ...j, pairs: j.pairs.map((p, m) => m !== k ? p
+      : side === 'left' && (!p.right || p.right === matchIn(colsOf(j.right), p.left)) ? { left: v, right: matchIn(colsOf(j.right), v) || p.right } : { ...p, [side]: v }) }))
+  }
+  const addPair = (i) => { touch('joins'); setJoins(js => js.map((j, n) => n === i ? { ...j, pairs: [...j.pairs, { left: '', right: '' }] } : j)) }
+  const dropPair = (i, k) => { touch('joins'); setJoins(js => js.map((j, n) => n === i ? { ...j, pairs: j.pairs.filter((_, m) => m !== k) } : j)) }
   const setF = (i, k, v) => { touch('filters'); setFilters(fs => fs.map((f, n) => n === i ? { ...f, [k]: v } : f)) }
   return (
     <Modal title="Table rules" onClose={onClose} footer={<>
@@ -111,16 +139,32 @@ function TableEditor({ spec, onClose, onSaved }) {
 
       <h4 className="row gap-s mb mt"><Link2 size={14} />Joins between the sources</h4>
       {joins.map((j, i) => (
-        <div key={i} className="row wrap gap-s mb">
-          <select value={j.left} onChange={e => setJ(i, 'left', e.target.value)}>{aliases.map(a => <option key={a}>{a}</option>)}</select>
-          <select value={j.type} onChange={e => setJ(i, 'type', e.target.value)}>{JOIN_TYPES.map(x => <option key={x}>{x}</option>)}</select>
-          <span className="small">JOIN</span>
-          <select value={j.right} onChange={e => setJ(i, 'right', e.target.value)}>{aliases.map(a => <option key={a}>{a}</option>)}</select>
-          <span className="small">on</span>
-          <input value={j.keys} onChange={e => setJ(i, 'keys', e.target.value)} placeholder="KEY_COLUMN, …" style={{ width: 180 }} />
-          <button className="btn sm ghost" title="Remove" onClick={() => { touch('joins'); setJoins(js => js.filter((_, n) => n !== i)) }}><Trash2 size={13} /></button>
+        <div key={i} className="join-rule mb">
+          <div className="row wrap gap-s">
+            <select value={j.left} aria-label={`Join ${i + 1} left table`} onChange={e => setTable(i, 'left', e.target.value)}>{aliases.map(a => <option key={a}>{a}</option>)}</select>
+            <select value={j.type} aria-label={`Join ${i + 1} type`} onChange={e => setJ(i, 'type', e.target.value)}>{JOIN_TYPES.map(x => <option key={x}>{x}</option>)}</select>
+            <span className="small">JOIN</span>
+            <select value={j.right} aria-label={`Join ${i + 1} right table`} onChange={e => setTable(i, 'right', e.target.value)}>{aliases.map(a => <option key={a}>{a}</option>)}</select>
+            <span className="grow" />
+            <button className="btn sm ghost" title="Remove the join" aria-label={`Remove join ${i + 1}`} onClick={() => { touch('joins'); setJoins(js => js.filter((_, n) => n !== i)) }}><Trash2 size={13} /></button>
+          </div>
+          <div className="tiny muted mt-s">on (the column of each table that holds the same value; the names may differ)</div>
+          {j.pairs.map((p, k) => (
+            <div key={k} className="row wrap gap-s mt-s join-pair">
+              <span className="mono small"><b>{j.left}</b>.</span>
+              <select value={p.left} aria-label={`Join ${i + 1} ${j.left} column ${k + 1}`} onChange={e => setP(i, k, 'left', e.target.value)}>
+                <option value="">column…</option>{colsOf(j.left).map(c => <option key={c}>{c}</option>)}</select>
+              <span className="small">=</span>
+              <span className="mono small"><b>{j.right}</b>.</span>
+              <select value={p.right} aria-label={`Join ${i + 1} ${j.right} column ${k + 1}`} onChange={e => setP(i, k, 'right', e.target.value)}>
+                <option value="">column…</option>{colsOf(j.right).map(c => <option key={c}>{c}</option>)}</select>
+              {[[j.left, p.left], [j.right, p.right]].filter(([a, c]) => c && !colsOf(a).includes(c)).map(([a, c]) =>
+                <span key={a} className="tiny" style={{ color: 'var(--fail)', flexBasis: '100%' }}>{a} has no column {c}: pick the column of {a} that holds the same value</span>)}
+              {j.pairs.length > 1 && <button className="btn sm ghost" title="Remove this column pair" aria-label={`Remove column pair ${k + 1} of join ${i + 1}`} onClick={() => dropPair(i, k)}><Trash2 size={12} /></button>}
+            </div>))}
+          <button className="btn sm mt-s" onClick={() => addPair(i)}><Plus size={12} />Add a column pair</button>
         </div>))}
-      {aliases.length > 1 && <button className="btn sm" onClick={() => { touch('joins'); setJoins(js => [...js, { type: 'LEFT', left: aliases[0], right: aliases[1], keys: '' }]) }}><Plus size={13} />Add join</button>}
+      {aliases.length > 1 && <button className="btn sm" onClick={() => { touch('joins'); setJoins(js => [...js, { type: 'LEFT', left: aliases[0], right: aliases[1], pairs: [firstPair(aliases[0], aliases[1])] }]) }}><Plus size={13} />Add join</button>}
 
       <h4 className="row gap-s mb mt"><Filter size={14} />Row filters <span className="tiny muted">(only source rows that match are used)</span></h4>
       {filters.map((f, i) => (

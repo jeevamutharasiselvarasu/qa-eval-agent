@@ -464,3 +464,6 @@ table.t td { padding: 10px; }
 /* every row of a mapping sheet, scrolling inside the dialog */
 .sheet-grid { max-height: 55vh; overflow: auto; }
 .sheet-grid thead th { position: sticky; top: 0; z-index: 1; }
+
+/* a join between two sources: tables, then column pairs */
+.join-rule { border: 1px solid var(--border, #e3e7ef); border-radius: 10px; padding: 10px 12px; }
